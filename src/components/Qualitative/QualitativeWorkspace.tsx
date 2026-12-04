@@ -30,6 +30,9 @@ import {
   EyeOff,
   Palette,
   BarChart3,
+  Mic,
+  GitBranch,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   Language,
@@ -52,9 +55,11 @@ import {
   computeCodeFrequencies,
   computeCodePairLinkage,
   computeWordFrequencies,
+  detectSpeakersInTranscript,
   exportCodebookToXlsxBytes,
   exportQualitativeToDocxBytes,
   extractTextFromUploadedDocument,
+  findSpeakerUtteranceSpans,
   inferLocalCodeRelations,
   parseCodebookFile,
 } from '../../utils/qualitativeUtils';
@@ -278,16 +283,30 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [groupDescInput, setGroupDescInput] = useState('');
   const [groupDocIdsInput, setGroupDocIdsInput] = useState<string[]>([]);
 
-  // Matrix, Charts & Hierarchy Explorer
+  // Matrix, Charts & Hierarchy Explorer (custom shapes & colors)
   const [matrixViewMode, setMatrixViewMode] = useState<'code_x_code' | 'code_x_group' | 'code_x_doc'>('code_x_code');
   const [matrixShowPct, setMatrixShowPct] = useState(false);
+  const [matrixCellStyle, setMatrixCellStyle] = useState<'heatmap' | 'bars' | 'dots' | 'tree_grouped'>('heatmap');
+  const [matrixCustomColor, setMatrixCustomColor] = useState<string>('#0F766E');
   const [chartType, setChartType] = useState<'bar_h' | 'bar_v' | 'donut' | 'group_compare'>('bar_h');
   const [chartMetric, setChartMetric] = useState<'code_freq' | 'doc_quotes' | 'word_top'>('code_freq');
   const [hierarchySearch, setHierarchySearch] = useState('');
+  const [hierarchyLayoutMode, setHierarchyLayoutMode] = useState<'nested_nvivo' | 'tree_diagram' | 'matrix_grid'>('nested_nvivo');
+  const [hierarchyBoxShape, setHierarchyBoxShape] = useState<'sharp' | 'rounded' | 'soft'>('sharp');
+  const [hierarchySelectedCodeId, setHierarchySelectedCodeId] = useState<string | null>(null);
   const [pairCodeAId, setPairCodeAId] = useState<string>('');
   const [pairCodeBId, setPairCodeBId] = useState<string>('');
   const [pairLinkRelType, setPairLinkRelType] = useState<QualRelationType>('supports');
   const [pairLinkReason, setPairLinkReason] = useState('');
+
+  // Speaker Auto-Block Classification ("Klasifikasi Pembicara") on Single Transcript
+  const [showSpeakerPanel, setShowSpeakerPanel] = useState(false);
+  const [speakerInputName, setSpeakerInputName] = useState('');
+  const [speakerClassLabel, setSpeakerClassLabel] = useState('');
+  const [speakerColor, setSpeakerColor] = useState(CODE_PALETTE[2]);
+  const [speakerIncludePrefix, setSpeakerIncludePrefix] = useState(true);
+  const [editingSpeakerCodeId, setEditingSpeakerCodeId] = useState<string | null>(null);
+  const [editingSpeakerDraft, setEditingSpeakerDraft] = useState('');
 
   // Query search
   const [querySearch, setQuerySearch] = useState('');
@@ -307,6 +326,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   });
   const [aiLoading, setAiLoading] = useState(false);
   const [aiBatchProgress, setAiBatchProgress] = useState<string | null>(null);
+  const [aiProgressPct, setAiProgressPct] = useState<number>(0);
   const [aiDocFilter, setAiDocFilter] = useState<string>('all');
   const [quoteDocFilter, setQuoteDocFilter] = useState<string>('all');
   const [aiError, setAiError] = useState<string | null>(null);
@@ -401,7 +421,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     [qualitative, effectivePairAId, effectivePairBId]
   );
 
-  // Hierarchical Codebook grouping for sidebar
+  // Hierarchical Codebook grouping for sidebar, NVivo nested boxes & Tree Matrix
   const hierarchicalCodes = useMemo(() => {
     const freqMap = new Map<string, number>();
     for (const item of codeFreqs) freqMap.set(item.code.id, item.count);
@@ -416,8 +436,182 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         childrenByParent.set(c.parentId, list);
       }
     }
-    return { roots, childrenByParent, freqMap };
+
+    const clusterFreqMap = new Map<string, number>();
+    const calcCluster = (id: string, visited = new Set<string>()): number => {
+      if (visited.has(id)) return 0;
+      visited.add(id);
+      let sum = freqMap.get(id) ?? 0;
+      for (const ch of childrenByParent.get(id) ?? []) {
+        sum += calcCluster(ch.id, visited);
+      }
+      clusterFreqMap.set(id, sum);
+      return sum;
+    };
+    roots.forEach((r) => calcCluster(r.id));
+
+    const treeOrder: { code: QualCode; depth: number; parentName?: string }[] = [];
+    const walkTree = (c: QualCode, depth: number, pName?: string, seen = new Set<string>()) => {
+      if (seen.has(c.id)) return;
+      seen.add(c.id);
+      treeOrder.push({ code: c, depth, parentName: pName });
+      for (const ch of childrenByParent.get(c.id) ?? []) {
+        walkTree(ch, depth + 1, c.name, seen);
+      }
+    };
+    roots.forEach((r) => walkTree(r, 0));
+
+    return { roots, childrenByParent, freqMap, clusterFreqMap, treeOrder };
   }, [qualitative.codes, codeFreqs]);
+
+  // Speaker auto-detection & classification helpers for single-document interviews/FGDs
+  const detectedSpeakers = useMemo(
+    () => (activeDoc ? detectSpeakersInTranscript(activeDoc.content) : []),
+    [activeDoc]
+  );
+
+  const speakerParentCode = useMemo(
+    () =>
+      qualitative.codes.find(
+        (c) => c.name.trim().toLowerCase() === 'klasifikasi pembicara' && !c.parentId
+      ) ?? null,
+    [qualitative.codes]
+  );
+
+  const speakerClassCodes = useMemo(
+    () =>
+      speakerParentCode
+        ? qualitative.codes.filter((c) => c.parentId === speakerParentCode.id)
+        : [],
+    [qualitative.codes, speakerParentCode]
+  );
+
+  const liveMatchedSpeakerSpans = useMemo(() => {
+    if (!activeDoc || !speakerInputName.trim()) return [];
+    return findSpeakerUtteranceSpans(activeDoc.content, speakerInputName, {
+      includeSpeakerPrefix: speakerIncludePrefix,
+    });
+  }, [activeDoc, speakerInputName, speakerIncludePrefix]);
+
+  const hexToRgbTuple = (hex: string): string => {
+    const clean = hex.replace('#', '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '15, 118, 110';
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `${r}, ${g}, ${b}`;
+  };
+
+  const handleAutoBlockSpeaker = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!activeDoc || !speakerInputName.trim()) return;
+    const spans = findSpeakerUtteranceSpans(activeDoc.content, speakerInputName, {
+      includeSpeakerPrefix: speakerIncludePrefix,
+    });
+    if (spans.length === 0) {
+      setStatusMessage(
+        `Tidak ditemukan baris pembicara "${speakerInputName.trim()}:" pada dokumen ini.`
+      );
+      return;
+    }
+
+    const nextCodes = [...qualitative.codes];
+    let parent = nextCodes.find(
+      (c) => c.name.trim().toLowerCase() === 'klasifikasi pembicara' && !c.parentId
+    );
+    if (!parent) {
+      parent = {
+        id: `code_spk_parent_${Date.now()}`,
+        name: 'Klasifikasi Pembicara',
+        color: '#0284C7',
+        parentId: null,
+        definition: 'Grup klasifikasi peran & identitas pembicara pada transkrip.',
+      };
+      nextCodes.push(parent);
+    }
+
+    const labelName = (speakerClassLabel.trim() || speakerInputName.trim()).trim();
+    let spkCode = nextCodes.find(
+      (c) => c.parentId === parent!.id && c.name.trim().toLowerCase() === labelName.toLowerCase()
+    );
+    if (!spkCode) {
+      spkCode = {
+        id: `code_spk_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        name: labelName,
+        color: speakerColor,
+        parentId: parent.id,
+        definition: `Blok tuturan pembicara "${speakerInputName.trim()}"`,
+      };
+      nextCodes.push(spkCode);
+    } else {
+      const idx = nextCodes.findIndex((c) => c.id === spkCode!.id);
+      if (idx !== -1) {
+        spkCode = { ...spkCode, color: speakerColor };
+        nextCodes[idx] = spkCode;
+      }
+    }
+
+    const nextQuotes = [...qualitative.quotations];
+    let addedCount = 0;
+    let updatedCount = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const span of spans) {
+      const sameIdx = nextQuotes.findIndex(
+        (q) =>
+          q.documentId === activeDoc.id &&
+          q.startOffset === span.startOffset &&
+          q.endOffset === span.endOffset
+      );
+      if (sameIdx !== -1) {
+        const existing = nextQuotes[sameIdx];
+        if (!existing.codeIds.includes(spkCode.id)) {
+          nextQuotes[sameIdx] = {
+            ...existing,
+            codeIds: [...existing.codeIds, spkCode.id],
+          };
+          updatedCount++;
+        }
+      } else {
+        nextQuotes.push({
+          id: `qt_spk_${Date.now()}_${addedCount}_${Math.random().toString(36).slice(2, 5)}`,
+          documentId: activeDoc.id,
+          startOffset: span.startOffset,
+          endOffset: span.endOffset,
+          exactText: span.exactText,
+          codeIds: [spkCode.id],
+          comment: `Klasifikasi pembicara: ${labelName}`,
+          createdAt: nowIso,
+        });
+        addedCount++;
+      }
+    }
+
+    onUpdateQualitative({
+      ...qualitative,
+      codes: nextCodes,
+      quotations: nextQuotes,
+    });
+    setSpeakerColor(CODE_PALETTE[(nextCodes.length + 1) % CODE_PALETTE.length]);
+    setStatusMessage(
+      `${spans.length} giliran bicara "${speakerInputName.trim()}" otomatis diblok ke klasifikasi "${labelName}" (${addedCount} baru${updatedCount > 0 ? `, ${updatedCount} diperbarui` : ''}).`
+    );
+  };
+
+  const handleRenameSpeakerCode = (codeId: string) => {
+    const cleaned = editingSpeakerDraft.trim();
+    if (!cleaned) return;
+    onUpdateQualitative({
+      ...qualitative,
+      codes: qualitative.codes.map((c) =>
+        c.id === codeId
+          ? { ...c, name: cleaned, definition: `Blok tuturan pembicara "${cleaned}"` }
+          : c
+      ),
+    });
+    setEditingSpeakerCodeId(null);
+    setEditingSpeakerDraft('');
+  };
 
   const handleSaveGeminiKey = (val: string) => {
     setUserGeminiKey(val);
@@ -646,64 +840,105 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     window.getSelection()?.removeAllRanges();
   };
 
-  // Render highlighted transcript segments (clickable to inspect explanation on right)
+  // Render highlighted transcript segments with overlap-safe boundary slicing
   const renderedTranscript = useMemo(() => {
     if (!activeDoc) return null;
     const text = activeDoc.content;
     if (docQuotations.length === 0) return text;
 
+    const boundaries = new Set<number>([0, text.length]);
+    const validQuotes = docQuotations.filter(
+      (q) => q.endOffset > q.startOffset && q.startOffset >= 0 && q.endOffset <= text.length
+    );
+    if (validQuotes.length === 0) return text;
+
+    for (const q of validQuotes) {
+      boundaries.add(Math.max(0, q.startOffset));
+      boundaries.add(Math.min(text.length, q.endOffset));
+    }
+    const sortedBounds = Array.from(boundaries).sort((a, b) => a - b);
+    const speakerCodeIdSet = new Set(speakerClassCodes.map((c) => c.id));
+
     const nodes: React.ReactNode[] = [];
-    let cursor = 0;
-    for (const q of docQuotations) {
-      const start = Math.max(cursor, Math.max(0, q.startOffset));
-      const end = Math.min(text.length, q.endOffset);
-      if (end <= start) continue;
-      if (start > cursor) {
-        nodes.push(<span key={`txt_${cursor}`}>{text.slice(cursor, start)}</span>);
+    for (let bIdx = 0; bIdx < sortedBounds.length - 1; bIdx++) {
+      const segStart = sortedBounds[bIdx];
+      const segEnd = sortedBounds[bIdx + 1];
+      if (segEnd <= segStart) continue;
+
+      const covering = validQuotes.filter(
+        (q) => q.startOffset <= segStart && q.endOffset >= segEnd
+      );
+      if (covering.length === 0) {
+        nodes.push(<span key={`txt_${segStart}`}>{text.slice(segStart, segEnd)}</span>);
+        continue;
       }
-      const linkedCodes = q.codeIds
-        .map((cid) => qualitative.codes.find((c) => c.id === cid))
-        .filter(Boolean) as QualCode[];
-      const bgColor = linkedCodes[0]?.color ?? '#0F766E';
-      const isFocused = focusedQuoteId === q.id;
-      const codeNamesStr = linkedCodes.map((c) => `#${c.name}`).join(', ');
+
+      // Prefer thematic (non-speaker) or shortest quote as primary focus, while preserving speaker underline if nested
+      const sortedCov = [...covering].sort((a, b) => {
+        const aIsSpeakerOnly = a.codeIds.every((id) => speakerCodeIdSet.has(id));
+        const bIsSpeakerOnly = b.codeIds.every((id) => speakerCodeIdSet.has(id));
+        if (aIsSpeakerOnly !== bIsSpeakerOnly) return aIsSpeakerOnly ? 1 : -1;
+        return a.endOffset - a.startOffset - (b.endOffset - b.startOffset);
+      });
+
+      const primaryQuote = sortedCov[0];
+      const speakerQuote = sortedCov.find((q) =>
+        q.codeIds.some((id) => speakerCodeIdSet.has(id))
+      );
+
+      const allCodes = covering.flatMap((q) =>
+        q.codeIds
+          .map((cid) => qualitative.codes.find((c) => c.id === cid))
+          .filter(Boolean) as QualCode[]
+      );
+      const primaryCode =
+        primaryQuote.codeIds
+          .map((cid) => qualitative.codes.find((c) => c.id === cid))
+          .find(Boolean) ?? allCodes[0];
+      const speakerCode = speakerQuote
+        ? speakerQuote.codeIds
+            .map((cid) => qualitative.codes.find((c) => c.id === cid))
+            .find((c) => c && speakerCodeIdSet.has(c.id))
+        : undefined;
+
+      const bgColor = primaryCode?.color ?? '#0F766E';
+      const underlineColor = speakerCode?.color ?? bgColor;
+      const isFocused = covering.some((q) => q.id === focusedQuoteId);
+      const isStartOfPrimary = segStart === primaryQuote.startOffset;
+      const codeNamesStr = Array.from(new Set(allCodes.map((c) => `#${c.name}`))).join(', ');
 
       nodes.push(
         <mark
-          key={q.id}
-          id={`quote-mark-${q.id}`}
+          key={`seg_${segStart}_${primaryQuote.id}`}
+          id={isStartOfPrimary ? `quote-mark-${primaryQuote.id}` : undefined}
           role="button"
           tabIndex={0}
           onClick={(e) => {
             if ((window.getSelection()?.toString().trim().length ?? 0) >= 2) return;
             e.stopPropagation();
-            selectQuoteForInspection(q);
+            selectQuoteForInspection(primaryQuote);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              selectQuoteForInspection(q);
+              selectQuoteForInspection(primaryQuote);
             }
           }}
           title={`${codeNamesStr} — Klik untuk melihat alasan pemilihan`}
           style={{
             backgroundColor: isFocused ? `${bgColor}44` : `${bgColor}24`,
-            borderBottom: `2px solid ${bgColor}`,
+            borderBottom: `2px solid ${underlineColor}`,
           }}
           className={`rounded-xs px-0.5 cursor-pointer text-inherit transition-all hover:brightness-95 ${
             isFocused ? 'ring-2 ring-amber-500 ring-offset-1' : ''
           }`}
         >
-          {text.slice(start, end)}
+          {text.slice(segStart, segEnd)}
         </mark>
       );
-      cursor = end;
-    }
-    if (cursor < text.length) {
-      nodes.push(<span key={`txt_end`}>{text.slice(cursor)}</span>);
     }
     return nodes;
-  }, [activeDoc, docQuotations, qualitative.codes, focusedQuoteId]);
+  }, [activeDoc, docQuotations, qualitative.codes, speakerClassCodes, focusedQuoteId]);
 
   // Network positions helper (relation-aware spacious default + zoom/pan coordinate helpers)
   const fallbackAutoPositions = useMemo(
@@ -1102,7 +1337,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       | 'build_network'
   ) => {
     setAiError(null);
-    setAiBatchProgress(null);
+    setAiBatchProgress('Menyiapkan konteks & mengirim permintaan ke Gemini AI...');
+    setAiProgressPct(18);
     setAiLoading(true);
     try {
       const pendingKeywordParts =
@@ -1141,13 +1377,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         const knownCodes = new Set(qualitative.codes.map((c) => c.name));
 
         for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
-          if (chunks.length > 1) {
-            setAiBatchProgress(
-              lang === 'id'
-                ? `Membaca penuh "${activeDoc.title}" (Bagian ${cIdx + 1}/${chunks.length})...`
-                : `Reading full "${activeDoc.title}" (Part ${cIdx + 1}/${chunks.length})...`
-            );
-          }
+          setAiProgressPct(Math.round(((cIdx + 0.5) / Math.max(1, chunks.length)) * 88));
+          setAiBatchProgress(
+            lang === 'id'
+              ? `Membaca penuh "${activeDoc.title}" (Bagian ${cIdx + 1}/${chunks.length})...`
+              : `Reading full "${activeDoc.title}" (Part ${cIdx + 1}/${chunks.length})...`
+          );
           const chunkData = (await invokeQualitativeGemini(
             {
               action,
@@ -1391,6 +1626,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     } catch (err) {
       setAiError((err as Error).message);
     } finally {
+      setAiProgressPct(0);
       setAiBatchProgress(null);
       setAiLoading(false);
     }
@@ -1400,6 +1636,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const analyzeAllDocumentsWithAi = async () => {
     if (qualitative.documents.length === 0) return;
     setAiError(null);
+    setAiProgressPct(10);
     setAiLoading(true);
     const collected: GeminiSuggestion[] = [];
     const seenKeys = new Set<string>();
@@ -1410,9 +1647,11 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         const doc = qualitative.documents[i];
         const chunks = splitTranscriptIntoChunks(doc.content, 7500, 450);
         for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+          const frac = (i + (cIdx + 0.5) / Math.max(1, chunks.length)) / qualitative.documents.length;
+          setAiProgressPct(Math.max(10, Math.min(95, Math.round(frac * 92))));
           setAiBatchProgress(
             lang === 'id'
-              ? `Menganalisis dokumen ${i + 1}/${qualitative.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
+              ? `Mencari kode baru · Dokumen ${i + 1}/${qualitative.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
               : `Analyzing document ${i + 1}/${qualitative.documents.length}: ${doc.title}...`
           );
           const data = (await invokeQualitativeGemini(
@@ -1442,6 +1681,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           }
         }
       }
+      setAiProgressPct(100);
       setAiSuggestions(collected);
       setAiDocFilter('all');
       setStatusMessage(
@@ -1452,6 +1692,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     } catch (err) {
       setAiError((err as Error).message);
     } finally {
+      setAiProgressPct(0);
       setAiBatchProgress(null);
       setAiLoading(false);
     }
@@ -1462,6 +1703,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     const targetCodes = overrideCodes ?? qualitative.codes;
     if (qualitative.documents.length === 0 || targetCodes.length === 0) return;
     setAiError(null);
+    setAiProgressPct(10);
     setAiLoading(true);
     const collected: GeminiSuggestion[] = [];
     const seenKeys = new Set<string>();
@@ -1476,6 +1718,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         totalParts += chunks.length;
 
         for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+          const frac = (i + (cIdx + 0.5) / Math.max(1, chunks.length)) / qualitative.documents.length;
+          setAiProgressPct(Math.max(10, Math.min(95, Math.round(frac * 92))));
           setAiBatchProgress(
             lang === 'id'
               ? `Mencocokkan Codebook · Dokumen ${i + 1}/${qualitative.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
@@ -1517,6 +1761,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           }
         }
       }
+      setAiProgressPct(100);
       setAiSuggestions(collected);
       setAiDocFilter('all');
       setStatusMessage(
@@ -1531,6 +1776,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     } catch (err) {
       setAiError((err as Error).message);
     } finally {
+      setAiProgressPct(0);
       setAiBatchProgress(null);
       setAiLoading(false);
     }
@@ -2478,7 +2724,28 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         {docQuotations.length} kutipan terkode
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="toggle-speaker-classifier-btn"
+                        onClick={() => setShowSpeakerPanel((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                          showSpeakerPanel
+                            ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                            : 'border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-sky-800 dark:text-sky-200 hover:bg-sky-100/80'
+                        }`}
+                      >
+                        <Mic className="w-3.5 h-3.5" />
+                        <span>
+                          {lang === 'id' ? 'Klasifikasi Pembicara (Auto-Blok)' : 'Speaker Classifier'}
+                        </span>
+                        {detectedSpeakers.length > 0 && (
+                          <span className="font-mono text-[10px] opacity-85 tabular-nums">
+                            ({detectedSpeakers.length})
+                          </span>
+                        )}
+                      </button>
+
                       {qualitative.codes.length > 0 && (
                         <button
                           type="button"
@@ -2489,7 +2756,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                               void callGeminiQualitative('code_by_codebook');
                             }
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100/70 disabled:opacity-40"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100/70 disabled:opacity-40 whitespace-nowrap"
                         >
                           <Tag className="w-3.5 h-3.5" />
                           <span>
@@ -2506,6 +2773,259 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       </span>
                     </div>
                   </div>
+
+                  {/* SPEAKER AUTO-BLOCK CLASSIFICATION PANEL (1-SHEET INTERVIEW / FGD TURN CLASSIFIER) */}
+                  {showSpeakerPanel && (
+                    <div
+                      data-testid="speaker-classifier-panel"
+                      className="rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 p-4 space-y-3 shadow-xs text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 dark:border-slate-800 pb-2.5">
+                        <div>
+                          <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Mic className="w-3.5 h-3.5 text-sky-600" />
+                            <span>
+                              Klasifikasi Pembicara &amp; Auto-Blok Transkrip Tunggal
+                            </span>
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Klik pembicara terdeteksi atau ketik nama (mis. <strong>Pembawa Acara</strong>, <strong>Pembicara 1</strong>, <strong>Ibu Sari</strong>) untuk otomatis memblok semua ucapannya dan masuk ke Klasifikasi Pembicara.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowSpeakerPanel(false)}
+                          aria-label="Tutup panel pembicara"
+                          className="p-1 rounded text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {detectedSpeakers.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500 mr-1">
+                            Terdeteksi di dokumen:
+                          </span>
+                          {detectedSpeakers.map((sp) => {
+                            const selected =
+                              speakerInputName.trim().toLowerCase() === sp.name.toLowerCase();
+                            return (
+                              <button
+                                key={sp.name}
+                                type="button"
+                                onClick={() => {
+                                  setSpeakerInputName(sp.name);
+                                  setSpeakerClassLabel(sp.name);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                  selected
+                                    ? 'border-sky-600 bg-sky-600 text-white'
+                                    : 'border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-sky-400'
+                                }`}
+                              >
+                                <span>{sp.name}</span>
+                                <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                                  ({sp.turnCount}x · {sp.wordCount} kata)
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <form
+                        onSubmit={handleAutoBlockSpeaker}
+                        className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end"
+                      >
+                        <div className="md:col-span-4">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Nama Pembicara di Transkrip
+                          </label>
+                          <input
+                            type="text"
+                            value={speakerInputName}
+                            onChange={(e) => setSpeakerInputName(e.target.value)}
+                            placeholder="Contoh: Pembawa Acara, Pembicara 1, Ibu Sari..."
+                            data-testid="speaker-name-input"
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div className="md:col-span-3">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Label Klasifikasi (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={speakerClassLabel}
+                            onChange={(e) => setSpeakerClassLabel(e.target.value)}
+                            placeholder={speakerInputName.trim() || 'Samakan nama pembicara'}
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Warna Blok
+                          </label>
+                          <div className="flex items-center gap-1.5 h-[30px]">
+                            {CODE_PALETTE.slice(0, 4).map((col) => (
+                              <button
+                                key={col}
+                                type="button"
+                                onClick={() => setSpeakerColor(col)}
+                                style={{ backgroundColor: col }}
+                                aria-label={`Pilih warna pembicara ${col}`}
+                                className={`w-4 h-4 rounded-xs ${
+                                  speakerColor.toLowerCase() === col.toLowerCase()
+                                    ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white'
+                                    : 'opacity-75 hover:opacity-100'
+                                }`}
+                              />
+                            ))}
+                            <input
+                              type="color"
+                              value={speakerColor}
+                              onChange={(e) => setSpeakerColor(e.target.value)}
+                              aria-label="Warna kustom pembicara"
+                              className="w-6 h-6 rounded cursor-pointer border border-stone-300 dark:border-slate-700 p-0 bg-transparent"
+                            />
+                          </div>
+                        </div>
+                        <div className="md:col-span-3 flex items-center gap-2 justify-end">
+                          <button
+                            type="submit"
+                            data-testid="speaker-autoblock-submit"
+                            disabled={!speakerInputName.trim() || liveMatchedSpeakerSpans.length === 0}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-40 whitespace-nowrap"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>
+                              Blok Otomatis ({liveMatchedSpeakerSpans.length})
+                            </span>
+                          </button>
+                        </div>
+                      </form>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={speakerIncludePrefix}
+                            onChange={(e) => setSpeakerIncludePrefix(e.target.checked)}
+                            className="rounded border-stone-300 text-[#0F766E]"
+                          />
+                          <span>Sertakan label nama pembicara dalam blok highlight</span>
+                        </label>
+                        {speakerInputName.trim() && (
+                          <span className="font-mono tabular-nums text-[#0F766E] dark:text-teal-400 font-semibold">
+                            {liveMatchedSpeakerSpans.length > 0
+                              ? `${liveMatchedSpeakerSpans.length} giliran bicara cocok di "${activeDoc.title}"`
+                              : `Tidak ada baris diawali "${speakerInputName.trim()}:" di dokumen ini`}
+                          </span>
+                        )}
+                      </div>
+
+                      {speakerClassCodes.length > 0 && (
+                        <div className="pt-2 border-t border-stone-100 dark:border-slate-800 space-y-1.5">
+                          <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                            Daftar Pembicara Terklasifikasi ({speakerClassCodes.length}):
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {speakerClassCodes.map((sc) => {
+                              const docTurns = docQuotations.filter((q) =>
+                                q.codeIds.includes(sc.id)
+                              );
+                              const isEditingThis = editingSpeakerCodeId === sc.id;
+                              return (
+                                <div
+                                  key={sc.id}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1 text-[11px]"
+                                >
+                                  <input
+                                    type="color"
+                                    value={sc.color}
+                                    onChange={(e) => handleUpdateCodeColor(sc.id, e.target.value)}
+                                    aria-label={`Ubah warna ${sc.name}`}
+                                    className="w-4 h-4 rounded border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                                  />
+                                  {isEditingThis ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        value={editingSpeakerDraft}
+                                        onChange={(e) => setEditingSpeakerDraft(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleRenameSpeakerCode(sc.id);
+                                          }
+                                        }}
+                                        className="w-28 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[11px]"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRenameSpeakerCode(sc.id)}
+                                        className="text-emerald-600 hover:text-emerald-700"
+                                        aria-label="Simpan nama pembicara"
+                                      >
+                                        <Check className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingSpeakerCodeId(null)}
+                                        className="text-slate-400 hover:text-slate-600"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (docTurns[0]) {
+                                            selectQuoteForInspection(docTurns[0]);
+                                            document
+                                              .getElementById(`quote-mark-${docTurns[0].id}`)
+                                              ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                          }
+                                        }}
+                                        className="font-semibold text-slate-800 dark:text-slate-100 hover:underline"
+                                      >
+                                        {sc.name}
+                                      </button>
+                                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                        ({docTurns.length}x)
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingSpeakerCodeId(sc.id);
+                                          setEditingSpeakerDraft(sc.name);
+                                        }}
+                                        aria-label={`Edit nama pembicara ${sc.name}`}
+                                        className="text-slate-400 hover:text-[#0F766E]"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => deleteCodeById(sc.id)}
+                                        aria-label={`Hapus klasifikasi ${sc.name}`}
+                                        className="text-slate-400 hover:text-red-600"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Sticky Color Legend Bar while scrolling */}
                   {docCodeLegend.length > 0 && (
@@ -3765,265 +4285,530 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             </div>
           )}
 
-          {/* TAB 2B: KOTAK HIERARKI (CODE TAXONOMY / TREE BOXES) */}
-          {activeTab === 'hierarchy' && (
-            <div className="space-y-4">
-              <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <FolderTree className="w-4 h-4 text-[#0F766E]" />
-                    <span>{lang === 'id' ? 'Kotak Hierarki Tema & Sub-kode' : 'Hierarchy Box View'}</span>
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {hierarchicalCodes.roots.length} tema utama · {qualitative.codes.length - hierarchicalCodes.roots.length} sub-kode · Atur induk atau warna langsung dari kotak.
-                  </p>
-                </div>
+          {/* TAB 2B: NVIVO-STYLE NESTED HIERARCHY BOXES + TREE + MATRIX + SHAPE/COLOR CUSTOMIZER */}
+          {activeTab === 'hierarchy' && (() => {
+            const shapeClass =
+              hierarchyBoxShape === 'sharp'
+                ? 'rounded-sm'
+                : hierarchyBoxShape === 'soft'
+                  ? 'rounded-2xl'
+                  : 'rounded-xl';
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="search"
-                      value={hierarchySearch}
-                      onChange={(e) => setHierarchySearch(e.target.value)}
-                      placeholder="Filter tema / kode..."
-                      className="pl-8 pr-3 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 text-xs w-48"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={aiLoading || qualitative.codes.length < 2}
-                    onClick={() => {
-                      if (!userGeminiKey.trim()) setShowAiDrawer(true);
-                      callGeminiQualitative('group_codebook');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40 whitespace-nowrap"
-                  >
-                    <FolderTree className="w-3.5 h-3.5" />
-                    <span>Kelompokkan Hierarki (AI)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowNewCodeModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>+ Tema / Sub-kode</span>
-                  </button>
-                </div>
-              </div>
+            const qFilter = hierarchySearch.trim().toLowerCase();
+            const matchesSubtree = (node: QualCode, visited = new Set<string>()): boolean => {
+              if (!qFilter) return true;
+              if (visited.has(node.id)) return false;
+              visited.add(node.id);
+              if (
+                node.name.toLowerCase().includes(qFilter) ||
+                (node.definition ?? '').toLowerCase().includes(qFilter)
+              ) {
+                return true;
+              }
+              return (hierarchicalCodes.childrenByParent.get(node.id) ?? []).some((ch) =>
+                matchesSubtree(ch, visited)
+              );
+            };
 
-              {qualitative.codes.length === 0 ? (
-                <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-12 text-center text-xs text-slate-400">
-                  Belum ada kode pada proyek ini. Tambahkan kode atau impor Codebook untuk melihat Kotak Hierarki.
-                </div>
-              ) : (
+            const filteredRoots = hierarchicalCodes.roots.filter((r) => matchesSubtree(r));
+
+            const renderNvivoNestedBox = (
+              code: QualCode,
+              depth: number,
+              visited = new Set<string>()
+            ): React.ReactNode => {
+              if (visited.has(code.id)) return null;
+              const nextVisited = new Set(visited);
+              nextVisited.add(code.id);
+
+              const children = hierarchicalCodes.childrenByParent.get(code.id) ?? [];
+              const directFreq = hierarchicalCodes.freqMap.get(code.id) ?? 0;
+              const clusterFreq = hierarchicalCodes.clusterFreqMap.get(code.id) ?? directFreq;
+              const isSelected = hierarchySelectedCodeId === code.id;
+              const rgb = hexToRgbTuple(code.color);
+
+              // Proportional sizing like NVivo Hierarchy Charts
+              const flexWeight = Math.max(1, clusterFreq + children.length);
+              const minBasis = depth === 0 ? (children.length > 0 ? 310 : 210) : children.length > 0 ? 195 : 145;
+
+              return (
                 <div
-                  data-testid="hierarchy-box-grid"
-                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start"
+                  key={code.id}
+                  data-testid={depth === 0 ? `nvivo-root-box-${code.id}` : `nvivo-child-box-${code.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setHierarchySelectedCodeId((prev) => (prev === code.id ? null : code.id));
+                  }}
+                  style={{
+                    flex: `${flexWeight} 1 ${minBasis}px`,
+                    borderColor: code.color,
+                    backgroundColor:
+                      depth === 0
+                        ? `rgba(${rgb}, 0.06)`
+                        : depth === 1
+                          ? `rgba(${rgb}, 0.13)`
+                          : `rgba(${rgb}, 0.2)`,
+                  }}
+                  className={`${shapeClass} border-2 flex flex-col justify-between transition-all cursor-pointer overflow-hidden ${
+                    isSelected ? 'ring-2 ring-amber-500 ring-offset-1' : 'hover:shadow-sm'
+                  }`}
                 >
-                  {hierarchicalCodes.roots
-                    .filter((root) => {
-                      const q = hierarchySearch.trim().toLowerCase();
-                      if (!q) return true;
-                      const kids = hierarchicalCodes.childrenByParent.get(root.id) ?? [];
-                      return (
-                        root.name.toLowerCase().includes(q) ||
-                        (root.definition ?? '').toLowerCase().includes(q) ||
-                        kids.some(
-                          (k) =>
-                            k.name.toLowerCase().includes(q) ||
-                            (k.definition ?? '').toLowerCase().includes(q)
-                        )
-                      );
-                    })
-                    .map((root) => {
-                      const children = hierarchicalCodes.childrenByParent.get(root.id) ?? [];
-                      const rootFreq = hierarchicalCodes.freqMap.get(root.id) ?? 0;
-                      const totalClusterFreq =
-                        rootFreq +
-                        children.reduce(
-                          (acc, c) => acc + (hierarchicalCodes.freqMap.get(c.id) ?? 0),
-                          0
-                        );
+                  {/* Colored Header Strip inside Box */}
+                  <div
+                    style={{
+                      backgroundColor: `rgba(${rgb}, ${depth === 0 ? 0.16 : 0.22})`,
+                      borderBottom: `1px solid rgba(${rgb}, 0.3)`,
+                    }}
+                    className="px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="color"
+                        value={code.color}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => handleUpdateCodeColor(code.id, e.target.value)}
+                        title={`Pilih warna bebas untuk ${code.name}`}
+                        aria-label={`Warna kustom ${code.name}`}
+                        className="w-3.5 h-3.5 rounded-xs border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                      />
+                      <span
+                        className={`truncate ${
+                          depth === 0 ? 'font-display text-xs font-bold' : 'text-[11px] font-bold'
+                        } text-slate-900 dark:text-white`}
+                        title={code.name}
+                      >
+                        {code.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        style={{ backgroundColor: code.color }}
+                        className="px-1.5 py-0.5 rounded-xs font-mono text-[10px] font-bold text-white tabular-nums"
+                      >
+                        {children.length > 0 ? `${clusterFreq} (${directFreq})` : `${directFreq}x`}
+                      </span>
+                    </div>
+                  </div>
 
-                      return (
-                        <div
-                          key={root.id}
-                          className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-3"
-                          style={{ borderTop: `4px solid ${root.color}` }}
-                        >
-                          {/* Parent Root Box */}
-                          <div className="space-y-2">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className="w-3 h-3 rounded-xs shrink-0"
-                                    style={{ backgroundColor: root.color }}
-                                  />
-                                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
-                                    {root.name}
-                                  </h3>
-                                </div>
-                                <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
-                                  {children.length} sub-kode · {rootFreq}x langsung · {totalClusterFreq}x total cluster
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedNetworkCodeId(root.id);
-                                  setActiveTab('network');
-                                }}
-                                title="Fokuskan di Network View"
-                                className="px-2 py-1 rounded-md border border-stone-200 dark:border-slate-700 text-[10px] font-medium text-[#0F766E] dark:text-teal-300 hover:bg-stone-50 dark:hover:bg-slate-800 shrink-0"
-                              >
-                                Network →
-                              </button>
-                            </div>
-
-                            {root.definition && (
-                              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                                {root.definition}
-                              </p>
-                            )}
-
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                              <div className="flex items-center gap-1">
-                                {CODE_PALETTE.slice(0, 6).map((col) => (
-                                  <button
-                                    key={col}
-                                    type="button"
-                                    onClick={() => handleUpdateCodeColor(root.id, col)}
-                                    style={{ backgroundColor: col }}
-                                    aria-label={`Ubah warna ${root.name}`}
-                                    className={`w-3.5 h-3.5 rounded-xs ${
-                                      root.color.toLowerCase() === col.toLowerCase()
-                                        ? 'ring-2 ring-offset-1 ring-slate-800 dark:ring-white'
-                                        : 'opacity-75 hover:opacity-100'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                              {children.length === 0 && (
-                                <select
-                                  value=""
-                                  onChange={(e) => {
-                                    const newParentId = e.target.value || null;
-                                    onUpdateQualitative({
-                                      ...qualitative,
-                                      codes: qualitative.codes.map((c) =>
-                                        c.id === root.id ? { ...c, parentId: newParentId } : c
-                                      ),
-                                    });
-                                  }}
-                                  aria-label={`Jadikan ${root.name} sub-kode dari`}
-                                  className="rounded border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 max-w-36"
-                                >
-                                  <option value="">Tema Induk (Mandiri)</option>
-                                  {hierarchicalCodes.roots
-                                    .filter((other) => other.id !== root.id)
-                                    .map((other) => (
-                                      <option key={other.id} value={other.id}>
-                                        Masuk ke: {other.name}
-                                      </option>
-                                    ))}
-                                </select>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Connected Child Boxes Tree */}
-                          {children.length > 0 && (
-                            <div className="pl-3 ml-1.5 border-l-2 border-stone-200 dark:border-slate-700 space-y-2 pt-1">
-                              {children.map((child) => {
-                                const childFreq = hierarchicalCodes.freqMap.get(child.id) ?? 0;
-                                return (
-                                  <div key={child.id} className="relative pl-3">
-                                    <span
-                                      aria-hidden="true"
-                                      className="absolute left-0 top-4 w-3 h-0.5 bg-stone-200 dark:bg-slate-700"
-                                    />
-                                    <div
-                                      className="rounded-lg border border-stone-200 dark:border-slate-800 bg-[#FBFBF9] dark:bg-slate-950 p-2.5 space-y-1.5"
-                                      style={{ borderLeft: `3px solid ${child.color}` }}
-                                    >
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
-                                          {child.name}
-                                        </span>
-                                        <span
-                                          className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold tabular-nums shrink-0"
-                                          style={{
-                                            backgroundColor: `${child.color}18`,
-                                            color: child.color,
-                                          }}
-                                        >
-                                          {childFreq}x
-                                        </span>
-                                      </div>
-                                      {child.definition && (
-                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                                          {child.definition}
-                                        </p>
-                                      )}
-                                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                                        <div className="flex items-center gap-1">
-                                          {CODE_PALETTE.slice(0, 5).map((col) => (
-                                            <button
-                                              key={col}
-                                              type="button"
-                                              onClick={() => handleUpdateCodeColor(child.id, col)}
-                                              style={{ backgroundColor: col }}
-                                              aria-label={`Warna ${child.name}`}
-                                              className={`w-3 h-3 rounded-xs ${
-                                                child.color.toLowerCase() === col.toLowerCase()
-                                                  ? 'ring-1 ring-offset-1 ring-slate-800 dark:ring-white'
-                                                  : 'opacity-70 hover:opacity-100'
-                                              }`}
-                                            />
-                                          ))}
-                                        </div>
-                                        <select
-                                          value={child.parentId ?? ''}
-                                          onChange={(e) => {
-                                            const newParentId = e.target.value || null;
-                                            onUpdateQualitative({
-                                              ...qualitative,
-                                              codes: qualitative.codes.map((c) =>
-                                                c.id === child.id ? { ...c, parentId: newParentId } : c
-                                              ),
-                                            });
-                                          }}
-                                          aria-label={`Induk untuk ${child.name}`}
-                                          className="rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 max-w-32"
-                                        >
-                                          <option value="">Lepas jadi Induk</option>
-                                          {hierarchicalCodes.roots
-                                            .filter((other) => other.id !== child.id)
-                                            .map((other) => (
-                                              <option key={other.id} value={other.id}>
-                                                {other.name}
-                                              </option>
-                                            ))}
-                                        </select>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
+                  {/* Nested Children Boxes Literally Inside Parent Box (NVivo Style) OR Leaf Summary */}
+                  {children.length > 0 ? (
+                    <div className="p-2.5 flex-1 flex flex-wrap gap-2 items-stretch content-stretch">
+                      {children.map((ch) => renderNvivoNestedBox(ch, depth + 1, nextVisited))}
+                    </div>
+                  ) : (
+                    <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5 text-[11px]">
+                      {code.definition ? (
+                        <p className="text-slate-600 dark:text-slate-300 leading-snug line-clamp-3">
+                          {code.definition}
+                        </p>
+                      ) : (
+                        <span className="text-slate-400 italic text-[10px]">
+                          {directFreq} kutipan terkode
+                        </span>
+                      )}
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-1 pt-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center gap-1">
+                          {CODE_PALETTE.slice(0, 5).map((col) => (
+                            <button
+                              key={col}
+                              type="button"
+                              onClick={() => handleUpdateCodeColor(code.id, col)}
+                              style={{ backgroundColor: col }}
+                              aria-label={`Warna cepat ${code.name}`}
+                              className={`w-3 h-3 rounded-xs ${
+                                code.color.toLowerCase() === col.toLowerCase()
+                                  ? 'ring-1 ring-offset-1 ring-slate-900 dark:ring-white'
+                                  : 'opacity-70 hover:opacity-100'
+                              }`}
+                            />
+                          ))}
                         </div>
-                      );
-                    })}
-                </div>
-              )}
-            </div>
-          )}
+                        <select
+                          value={code.parentId ?? ''}
+                          onChange={(e) => {
+                            const newParentId = e.target.value || null;
+                            onUpdateQualitative({
+                              ...qualitative,
+                              codes: qualitative.codes.map((c) =>
+                                c.id === code.id ? { ...c, parentId: newParentId } : c
+                              ),
+                            });
+                          }}
+                          aria-label={`Pindahkan induk ${code.name}`}
+                          className="rounded border border-stone-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200 max-w-28"
+                        >
+                          <option value="">Induk Mandiri</option>
+                          {qualitative.codes
+                            .filter((other) => other.id !== code.id)
+                            .map((other) => (
+                              <option key={other.id} value={other.id}>
+                                Masuk: {other.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
 
-          {/* TAB 3: REDESIGNED MATRIX & KETERIKATAN KODE + COMPACT WORD CLOUD + SEARCH */}
+                  {/* Footer Controls for Parent Container */}
+                  {children.length > 0 && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="px-2.5 py-1.5 border-t border-black/10 dark:border-white/10 bg-white/60 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                    >
+                      <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {children.length} kotak bersarang · {clusterFreq}x cluster
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCodeParentId(code.id);
+                            setCodeColor(code.color);
+                            setShowNewCodeModal(true);
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 font-medium"
+                        >
+                          + Sub-kotak
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedNetworkCodeId(code.id);
+                            setActiveTab('network');
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 text-[#0F766E] dark:text-teal-300 font-semibold hover:bg-white dark:hover:bg-slate-800"
+                        >
+                          Network →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            const renderTreeBranchNode = (
+              code: QualCode,
+              depth: number,
+              visited = new Set<string>()
+            ): React.ReactNode => {
+              if (visited.has(code.id)) return null;
+              const nextVisited = new Set(visited);
+              nextVisited.add(code.id);
+              const children = hierarchicalCodes.childrenByParent.get(code.id) ?? [];
+              const freq = hierarchicalCodes.freqMap.get(code.id) ?? 0;
+              return (
+                <div key={code.id} className="space-y-2">
+                  <div
+                    onClick={() =>
+                      setHierarchySelectedCodeId((prev) => (prev === code.id ? null : code.id))
+                    }
+                    style={{
+                      borderColor: code.color,
+                      backgroundColor: `rgba(${hexToRgbTuple(code.color)}, 0.1)`,
+                    }}
+                    className={`${shapeClass} border-2 px-3 py-2 flex items-center justify-between gap-2 cursor-pointer`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="color"
+                        value={code.color}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => handleUpdateCodeColor(code.id, e.target.value)}
+                        aria-label={`Warna tree ${code.name}`}
+                        className="w-4 h-4 rounded border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                      />
+                      <span className="font-semibold text-xs text-slate-900 dark:text-white truncate">
+                        {code.name}
+                      </span>
+                    </div>
+                    <span
+                      style={{ color: code.color }}
+                      className="font-mono text-[11px] font-bold tabular-nums shrink-0"
+                    >
+                      {freq}x
+                    </span>
+                  </div>
+                  {children.length > 0 && (
+                    <div className="pl-5 ml-3 border-l-2 border-stone-300 dark:border-slate-700 space-y-2">
+                      {children.map((ch) => (
+                        <div key={ch.id} className="relative pl-3">
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-4 w-3 h-0.5 bg-stone-300 dark:bg-slate-700"
+                          />
+                          {renderTreeBranchNode(ch, depth + 1, nextVisited)}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            const selectedHierCode = hierarchySelectedCodeId
+              ? qualitative.codes.find((c) => c.id === hierarchySelectedCodeId) ?? null
+              : null;
+            const selectedHierQuotes = selectedHierCode
+              ? qualitative.quotations.filter((q) => q.codeIds.includes(selectedHierCode.id))
+              : [];
+
+            return (
+              <div className="space-y-4">
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <LayoutGrid className="w-4 h-4 text-[#0F766E]" />
+                        <span>
+                          {lang === 'id'
+                            ? 'Kotak Hierarki NVivo (Kotak Bersarang) & Pohon Tema'
+                            : 'NVivo Nested Hierarchy Boxes & Tree'}
+                        </span>
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {hierarchicalCodes.roots.length} kotak induk · {qualitative.codes.length - hierarchicalCodes.roots.length} kotak sub-kode di dalam induk · Ubah bentuk kotak &amp; warna bebas langsung di tiap kotak.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="search"
+                          value={hierarchySearch}
+                          onChange={(e) => setHierarchySearch(e.target.value)}
+                          placeholder="Filter tema / kode..."
+                          className="pl-8 pr-3 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 text-xs w-44"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={aiLoading || qualitative.codes.length < 2}
+                        onClick={() => {
+                          if (!userGeminiKey.trim()) setShowAiDrawer(true);
+                          callGeminiQualitative('group_codebook');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <FolderTree className="w-3.5 h-3.5" />
+                        <span>Kelompokkan Hierarki (AI)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewCodeModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>+ Tema / Sub-kode</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Custom View Mode & Box Shape Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-slate-800 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500">Tampilan:</span>
+                      <div className="inline-flex rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 p-0.5">
+                        {[
+                          { id: 'nested_nvivo' as const, label: 'Kotak Bersarang (NVivo)' },
+                          { id: 'tree_diagram' as const, label: 'Pohon Cabang (Tree)' },
+                          { id: 'matrix_grid' as const, label: 'Matriks Hierarki' },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setHierarchyLayoutMode(m.id)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                              hierarchyLayoutMode === m.id
+                                ? 'bg-[#0F766E] text-white'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold text-slate-500">Bentuk Kotak:</span>
+                      <div className="inline-flex rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 p-0.5">
+                        {[
+                          { id: 'sharp' as const, label: 'Tegas (NVivo)' },
+                          { id: 'rounded' as const, label: 'Membulat' },
+                          { id: 'soft' as const, label: 'Panel Lembut' },
+                        ].map((sh) => (
+                          <button
+                            key={sh.id}
+                            type="button"
+                            onClick={() => setHierarchyBoxShape(sh.id)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                              hierarchyBoxShape === sh.id
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                            }`}
+                          >
+                            {sh.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {qualitative.codes.length === 0 ? (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-12 text-center text-xs text-slate-400">
+                    Belum ada kode pada proyek ini. Tambahkan kode atau impor Codebook untuk melihat Kotak Hierarki NVivo.
+                  </div>
+                ) : hierarchyLayoutMode === 'nested_nvivo' ? (
+                  <div
+                    data-testid="hierarchy-box-grid"
+                    className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 flex flex-wrap gap-3 items-stretch content-stretch"
+                  >
+                    {filteredRoots.map((root) => renderNvivoNestedBox(root, 0))}
+                  </div>
+                ) : hierarchyLayoutMode === 'tree_diagram' ? (
+                  <div
+                    data-testid="hierarchy-tree-grid"
+                    className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start"
+                  >
+                    {filteredRoots.map((root) => (
+                      <div
+                        key={root.id}
+                        className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4"
+                      >
+                        {renderTreeBranchNode(root, 0)}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div
+                    data-testid="hierarchy-matrix-table"
+                    className="overflow-x-auto rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800"
+                  >
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-stone-50 dark:bg-slate-950 border-b border-stone-200 dark:border-slate-800">
+                          <th className="p-2.5 text-left font-bold">Struktur Tema &amp; Sub-kode</th>
+                          <th className="p-2.5 text-center font-bold">Warna</th>
+                          <th className="p-2.5 text-center font-bold">Frekuensi</th>
+                          <th className="p-2.5 text-left font-bold">Definisi &amp; Induk</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
+                        {hierarchicalCodes.treeOrder
+                          .filter(({ code }) => !qFilter || code.name.toLowerCase().includes(qFilter))
+                          .map(({ code, depth, parentName }) => {
+                            const freq = hierarchicalCodes.freqMap.get(code.id) ?? 0;
+                            const rgb = hexToRgbTuple(code.color);
+                            return (
+                              <tr
+                                key={code.id}
+                                style={
+                                  depth === 0
+                                    ? { backgroundColor: `rgba(${rgb}, 0.08)` }
+                                    : undefined
+                                }
+                              >
+                                <td className="p-2.5">
+                                  <div
+                                    style={{ paddingLeft: `${depth * 20}px` }}
+                                    className="flex items-center gap-2"
+                                  >
+                                    {depth > 0 && (
+                                      <span className="font-mono text-slate-400">└─</span>
+                                    )}
+                                    <span
+                                      className={`${shapeClass} px-2 py-0.5 font-semibold border text-slate-900 dark:text-white`}
+                                      style={{
+                                        borderColor: code.color,
+                                        backgroundColor: `rgba(${rgb}, 0.14)`,
+                                      }}
+                                    >
+                                      {code.name}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="p-2.5 text-center">
+                                  <input
+                                    type="color"
+                                    value={code.color}
+                                    onChange={(e) => handleUpdateCodeColor(code.id, e.target.value)}
+                                    aria-label={`Ubah warna ${code.name}`}
+                                    className="w-6 h-5 rounded border border-stone-300 cursor-pointer p-0 bg-transparent"
+                                  />
+                                </td>
+                                <td className="p-2.5 text-center font-mono tabular-nums font-bold">
+                                  {freq}x
+                                </td>
+                                <td className="p-2.5 text-slate-600 dark:text-slate-300">
+                                  {parentName ? `[${parentName}] ` : ''}
+                                  {code.definition || '-'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Selected Hierarchy Box Verbatim Quotes Inspector */}
+                {selectedHierCode && (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                        <span
+                          className="w-3 h-3 rounded-xs shrink-0"
+                          style={{ backgroundColor: selectedHierCode.color }}
+                        />
+                        <span>Kutipan pada "{selectedHierCode.name}" ({selectedHierQuotes.length})</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setHierarchySelectedCodeId(null)}
+                        className="text-[11px] text-slate-500 hover:text-slate-800"
+                      >
+                        Tutup
+                      </button>
+                    </div>
+                    {selectedHierQuotes.length === 0 ? (
+                      <p className="text-xs text-slate-400">
+                        Belum ada kutipan langsung pada kotak kode ini.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-52 overflow-y-auto">
+                        {selectedHierQuotes.map((q) => {
+                          const docTitle =
+                            qualitative.documents.find((d) => d.id === q.documentId)?.title ?? '';
+                          return (
+                            <div
+                              key={q.id}
+                              className="rounded-lg border border-stone-200 dark:border-slate-800 bg-[#FBFBF9] dark:bg-slate-950 p-2.5 text-xs space-y-1"
+                            >
+                              <div className="text-[10px] font-semibold text-[#0F766E] dark:text-teal-400">
+                                {docTitle}
+                              </div>
+                              <p className="italic text-slate-700 dark:text-slate-200">
+                                &ldquo;{q.exactText}&rdquo;
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* TAB 3: REDESIGNED MATRIX (WITH CUSTOM SHAPES & COLORS) & CHARTS + WORD CLOUD + SEARCH */}
           {activeTab === 'queries' && (
             <div className="space-y-4">
               {/* MODERN MATRIX & KETERIKATAN EXPLORER */}
@@ -4038,7 +4823,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       <span>Matriks Analisis &amp; Keterikatan Kode</span>
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Bandingkan kemunculan kode antar-tema, antar-grup dokumen (mis. Laki-laki vs Perempuan), atau per dokumen.
+                      Bandingkan antar-kode, antar-grup, atau per dokumen — atur bentuk sel (Heatmap/Bar/Dot/Tree) &amp; warna kustom.
                     </p>
                   </div>
 
@@ -4053,7 +4838,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           key={mode.id}
                           type="button"
                           onClick={() => setMatrixViewMode(mode.id)}
-                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                          className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
                             matrixViewMode === mode.id
                               ? 'bg-[#0F766E] text-white shadow-xs'
                               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
@@ -4067,7 +4852,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setMatrixShowPct((v) => !v)}
-                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 text-[11px] font-medium hover:bg-stone-50 dark:hover:bg-slate-800"
+                      className="px-2.5 py-1.5 rounded-lg border border-stone-200 dark:border-slate-700 text-[11px] font-medium hover:bg-stone-50 dark:hover:bg-slate-800 whitespace-nowrap"
                     >
                       {matrixShowPct ? 'Tampilan: %' : 'Tampilan: Jumlah'}
                     </button>
@@ -4075,11 +4860,64 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={openCreateGroupModal}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100/70"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 whitespace-nowrap"
                     >
                       <Users className="w-3.5 h-3.5" />
                       <span>+ Grup Dokumen</span>
                     </button>
+                  </div>
+                </div>
+
+                {/* MATRIX SHAPE (TREE / HEATMAP / BARS / DOTS) & CUSTOM COLOR BAR */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200 dark:border-slate-800 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-semibold text-slate-500">Bentuk Matriks:</span>
+                    <div className="inline-flex flex-wrap rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                      {[
+                        { id: 'heatmap' as const, label: 'Heatmap Warna' },
+                        { id: 'bars' as const, label: 'Bar Sel' },
+                        { id: 'dots' as const, label: 'Bubble / Dot' },
+                        { id: 'tree_grouped' as const, label: 'Susunan Tree (Induk→Sub)' },
+                      ].map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setMatrixCellStyle(st.id)}
+                          className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                            matrixCellStyle === st.id
+                              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500">Warna Matriks:</span>
+                    {CODE_PALETTE.slice(0, 6).map((col) => (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => setMatrixCustomColor(col)}
+                        style={{ backgroundColor: col }}
+                        aria-label={`Warna matriks ${col}`}
+                        className={`w-4 h-4 rounded-xs ${
+                          matrixCustomColor.toLowerCase() === col.toLowerCase()
+                            ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white'
+                            : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={matrixCustomColor}
+                      onChange={(e) => setMatrixCustomColor(e.target.value)}
+                      aria-label="Pilih warna kustom matriks"
+                      className="w-6 h-5 rounded border border-stone-300 dark:border-slate-700 p-0 bg-transparent cursor-pointer"
+                    />
                   </div>
                 </div>
 
@@ -4102,11 +4940,20 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                               }
                             }
                           }
+                          const rgbMatrix = hexToRgbTuple(matrixCustomColor);
+                          const displayOrder =
+                            matrixCellStyle === 'tree_grouped'
+                              ? hierarchicalCodes.treeOrder.map((t) => ({
+                                  origIdx: coOccurrence.codes.findIndex((c) => c.id === t.code.id),
+                                  depth: t.depth,
+                                }))
+                              : coOccurrence.codes.map((_, i) => ({ origIdx: i, depth: 0 }));
+
                           return (
                             <table className="w-full text-xs border-collapse">
                               <thead>
                                 <tr className="bg-stone-50 dark:bg-slate-950 border-b border-stone-200 dark:border-slate-800">
-                                  <th className="p-2.5 text-left font-bold text-slate-700 dark:text-slate-200 sticky left-0 bg-stone-50 dark:bg-slate-950 z-10 min-w-36">
+                                  <th className="p-2.5 text-left font-bold text-slate-700 dark:text-slate-200 sticky left-0 bg-stone-50 dark:bg-slate-950 z-10 min-w-40">
                                     Kode
                                   </th>
                                   {coOccurrence.codes.map((c) => (
@@ -4127,72 +4974,116 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
-                                {coOccurrence.codes.map((rc, i) => (
-                                  <tr key={rc.id}>
-                                    <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 border-r border-stone-100 dark:border-slate-800">
-                                      <div className="flex items-center gap-1.5">
-                                        <span
-                                          className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                          style={{ backgroundColor: rc.color }}
-                                        />
-                                        <span className="truncate max-w-36">{rc.name}</span>
-                                      </div>
-                                    </td>
-                                    {coOccurrence.matrix[i].map((val, j) => {
-                                      const colCode = coOccurrence.codes[j];
-                                      const isDiag = i === j;
-                                      const isSelectedPair =
-                                        !isDiag &&
-                                        ((rc.id === effectivePairAId && colCode.id === effectivePairBId) ||
-                                          (rc.id === effectivePairBId && colCode.id === effectivePairAId));
-                                      const ratio = !isDiag && val > 0 ? Math.max(0.18, val / maxOffDiag) : 0;
-                                      const diagCount = Math.max(1, coOccurrence.matrix[i][i]);
-                                      const displayVal =
-                                        matrixShowPct && !isDiag
-                                          ? `${Math.round((val / diagCount) * 100)}%`
-                                          : val;
-
-                                      return (
-                                        <td
-                                          key={j}
-                                          onClick={() => {
-                                            if (!isDiag) {
-                                              setPairCodeAId(rc.id);
-                                              setPairCodeBId(colCode.id);
-                                            }
-                                          }}
-                                          style={
-                                            !isDiag && val > 0
-                                              ? {
-                                                  backgroundColor: `rgba(15, 118, 110, ${(ratio * 0.36).toFixed(2)})`,
-                                                }
-                                              : undefined
-                                          }
-                                          title={
-                                            isDiag
-                                              ? `Total kutipan "${rc.name}": ${val}`
-                                              : `Klik untuk inspeksi keterikatan "${rc.name}" ↔ "${colCode.name}"`
-                                          }
-                                          className={`p-2 text-center font-mono tabular-nums transition-all ${
-                                            isDiag
-                                              ? 'bg-stone-50/80 dark:bg-slate-800/40 text-slate-400 font-medium'
-                                              : `cursor-pointer hover:ring-2 hover:ring-inset hover:ring-[#0F766E] ${
-                                                  val > 0
-                                                    ? 'font-bold text-[#0F766E] dark:text-teal-200'
-                                                    : 'text-slate-400 hover:bg-stone-50 dark:hover:bg-slate-800/30'
-                                                } ${
-                                                  isSelectedPair
-                                                    ? 'ring-2 ring-inset ring-amber-500 bg-amber-50/40 dark:bg-amber-950/30'
-                                                    : ''
-                                                }`
-                                          }`}
+                                {displayOrder.map(({ origIdx: i, depth }) => {
+                                  if (i < 0) return null;
+                                  const rc = coOccurrence.codes[i];
+                                  return (
+                                    <tr key={rc.id}>
+                                      <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 border-r border-stone-100 dark:border-slate-800">
+                                        <div
+                                          style={{ paddingLeft: `${depth * 14}px` }}
+                                          className="flex items-center gap-1.5"
                                         >
-                                          {isDiag ? `[${val}]` : displayVal}
-                                        </td>
-                                      );
-                                    })}
-                                  </tr>
-                                ))}
+                                          {depth > 0 && (
+                                            <span className="font-mono text-[10px] text-slate-400">└</span>
+                                          )}
+                                          <input
+                                            type="color"
+                                            value={rc.color}
+                                            onChange={(e) => handleUpdateCodeColor(rc.id, e.target.value)}
+                                            aria-label={`Warna baris matriks ${rc.name}`}
+                                            className="w-3.5 h-3.5 rounded border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                                          />
+                                          <span className="truncate max-w-36">{rc.name}</span>
+                                        </div>
+                                      </td>
+                                      {coOccurrence.matrix[i].map((val, j) => {
+                                        const colCode = coOccurrence.codes[j];
+                                        const isDiag = i === j;
+                                        const isSelectedPair =
+                                          !isDiag &&
+                                          ((rc.id === effectivePairAId && colCode.id === effectivePairBId) ||
+                                            (rc.id === effectivePairBId && colCode.id === effectivePairAId));
+                                        const ratio = !isDiag && val > 0 ? Math.max(0.16, val / maxOffDiag) : 0;
+                                        const diagCount = Math.max(1, coOccurrence.matrix[i][i]);
+                                        const displayVal =
+                                          matrixShowPct && !isDiag
+                                            ? `${Math.round((val / diagCount) * 100)}%`
+                                            : val;
+
+                                        return (
+                                          <td
+                                            key={j}
+                                            onClick={() => {
+                                              if (!isDiag) {
+                                                setPairCodeAId(rc.id);
+                                                setPairCodeBId(colCode.id);
+                                              }
+                                            }}
+                                            style={
+                                              !isDiag && val > 0 && (matrixCellStyle === 'heatmap' || matrixCellStyle === 'tree_grouped')
+                                                ? {
+                                                    backgroundColor: `rgba(${rgbMatrix}, ${(ratio * 0.36).toFixed(2)})`,
+                                                  }
+                                                : undefined
+                                            }
+                                            title={
+                                              isDiag
+                                                ? `Total kutipan "${rc.name}": ${val}`
+                                                : `Klik untuk inspeksi keterikatan "${rc.name}" ↔ "${colCode.name}"`
+                                            }
+                                            className={`p-2 text-center font-mono tabular-nums transition-all ${
+                                              isDiag
+                                                ? 'bg-stone-50/80 dark:bg-slate-800/40 text-slate-400 font-medium'
+                                                : `cursor-pointer hover:ring-2 hover:ring-inset hover:ring-[#0F766E] ${
+                                                    val > 0
+                                                      ? 'font-bold text-slate-900 dark:text-slate-100'
+                                                      : 'text-slate-400 hover:bg-stone-50 dark:hover:bg-slate-800/30'
+                                                  } ${
+                                                    isSelectedPair
+                                                      ? 'ring-2 ring-inset ring-amber-500 bg-amber-50/40 dark:bg-amber-950/30'
+                                                      : ''
+                                                  }`
+                                            }`}
+                                          >
+                                            {isDiag ? (
+                                              `[${val}]`
+                                            ) : matrixCellStyle === 'bars' ? (
+                                              <div className="flex flex-col items-center gap-0.5">
+                                                <span className="text-[10px]">{displayVal}</span>
+                                                <div className="w-14 h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                                                  <div
+                                                    className="h-full rounded-full"
+                                                    style={{
+                                                      width: `${Math.round(ratio * 100)}%`,
+                                                      backgroundColor: matrixCustomColor,
+                                                    }}
+                                                  />
+                                                </div>
+                                              </div>
+                                            ) : matrixCellStyle === 'dots' ? (
+                                              val > 0 ? (
+                                                <span
+                                                  style={{
+                                                    backgroundColor: matrixCustomColor,
+                                                    transform: `scale(${(0.8 + ratio * 0.4).toFixed(2)})`,
+                                                  }}
+                                                  className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full text-[10px] font-bold text-white"
+                                                >
+                                                  {displayVal}
+                                                </span>
+                                              ) : (
+                                                <span className="text-slate-300 dark:text-slate-700">·</span>
+                                              )
+                                            ) : (
+                                              displayVal
+                                            )}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  );
+                                })}
                               </tbody>
                             </table>
                           );
@@ -4460,48 +5351,100 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
-                          {groupMatrix.rows.map((row) => {
-                            const maxRow = Math.max(1, ...row.countsByGroup);
-                            return (
-                              <tr key={row.code.id}>
-                                <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 border-r border-stone-100 dark:border-slate-800">
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                      style={{ backgroundColor: row.code.color }}
-                                    />
-                                    <span>{row.code.name}</span>
-                                  </div>
-                                </td>
-                                {row.countsByGroup.map((cnt, gIdx) => {
-                                  const pct = row.rowPctsByGroup[gIdx];
-                                  const ratio = cnt > 0 ? Math.max(0.18, cnt / maxRow) : 0;
-                                  return (
-                                    <td
-                                      key={groupMatrix.groups[gIdx].id}
-                                      style={
-                                        cnt > 0
-                                          ? {
-                                              backgroundColor: `rgba(245, 158, 11, ${(ratio * 0.34).toFixed(2)})`,
-                                            }
-                                          : undefined
-                                      }
-                                      className={`p-2.5 text-center font-mono tabular-nums ${
-                                        cnt > 0
-                                          ? 'font-bold text-slate-900 dark:text-white'
-                                          : 'text-slate-400'
-                                      }`}
+                          {(() => {
+                            const rgbMatrix = hexToRgbTuple(matrixCustomColor);
+                            const orderedRows =
+                              matrixCellStyle === 'tree_grouped'
+                                ? hierarchicalCodes.treeOrder
+                                    .map((t) => ({
+                                      row: groupMatrix.rows.find((r) => r.code.id === t.code.id),
+                                      depth: t.depth,
+                                    }))
+                                    .filter((x): x is { row: (typeof groupMatrix.rows)[number]; depth: number } => Boolean(x.row))
+                                : groupMatrix.rows.map((row) => ({ row, depth: 0 }));
+
+                            return orderedRows.map(({ row, depth }) => {
+                              const maxRow = Math.max(1, ...row.countsByGroup);
+                              return (
+                                <tr key={row.code.id}>
+                                  <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 border-r border-stone-100 dark:border-slate-800">
+                                    <div
+                                      style={{ paddingLeft: `${depth * 14}px` }}
+                                      className="flex items-center gap-1.5"
                                     >
-                                      {matrixShowPct ? `${pct}%` : `${cnt} (${pct}%)`}
-                                    </td>
-                                  );
-                                })}
-                                <td className="p-2.5 text-right font-mono tabular-nums font-bold text-[#0F766E] dark:text-teal-300">
-                                  {row.total}
-                                </td>
-                              </tr>
-                            );
-                          })}
+                                      {depth > 0 && (
+                                        <span className="font-mono text-[10px] text-slate-400">└</span>
+                                      )}
+                                      <input
+                                        type="color"
+                                        value={row.code.color}
+                                        onChange={(e) => handleUpdateCodeColor(row.code.id, e.target.value)}
+                                        aria-label={`Warna ${row.code.name}`}
+                                        className="w-3.5 h-3.5 rounded border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                                      />
+                                      <span>{row.code.name}</span>
+                                    </div>
+                                  </td>
+                                  {row.countsByGroup.map((cnt, gIdx) => {
+                                    const pct = row.rowPctsByGroup[gIdx];
+                                    const ratio = cnt > 0 ? Math.max(0.18, cnt / maxRow) : 0;
+                                    const textVal = matrixShowPct ? `${pct}%` : `${cnt} (${pct}%)`;
+                                    return (
+                                      <td
+                                        key={groupMatrix.groups[gIdx].id}
+                                        style={
+                                          cnt > 0 && (matrixCellStyle === 'heatmap' || matrixCellStyle === 'tree_grouped')
+                                            ? {
+                                                backgroundColor: `rgba(${rgbMatrix}, ${(ratio * 0.34).toFixed(2)})`,
+                                              }
+                                            : undefined
+                                        }
+                                        className={`p-2.5 text-center font-mono tabular-nums ${
+                                          cnt > 0
+                                            ? 'font-bold text-slate-900 dark:text-white'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {matrixCellStyle === 'bars' ? (
+                                          <div className="flex flex-col items-center gap-0.5">
+                                            <span className="text-[10px]">{textVal}</span>
+                                            <div className="w-16 h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                                              <div
+                                                className="h-full rounded-full"
+                                                style={{
+                                                  width: `${Math.round(ratio * 100)}%`,
+                                                  backgroundColor: matrixCustomColor,
+                                                }}
+                                              />
+                                            </div>
+                                          </div>
+                                        ) : matrixCellStyle === 'dots' ? (
+                                          cnt > 0 ? (
+                                            <span
+                                              style={{ backgroundColor: matrixCustomColor }}
+                                              className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[10px] font-bold text-white"
+                                            >
+                                              {textVal}
+                                            </span>
+                                          ) : (
+                                            textVal
+                                          )
+                                        ) : (
+                                          textVal
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                  <td
+                                    style={{ color: matrixCustomColor }}
+                                    className="p-2.5 text-right font-mono tabular-nums font-bold"
+                                  >
+                                    {row.total}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()}
                         </tbody>
                       </table>
                     </div>
@@ -4519,7 +5462,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       <table className="w-full text-xs border-collapse">
                         <thead>
                           <tr className="bg-stone-50 dark:bg-slate-950 border-b border-stone-200 dark:border-slate-800">
-                            <th className="p-2.5 text-left font-bold sticky left-0 bg-stone-50 dark:bg-slate-950 min-w-36">
+                            <th className="p-2.5 text-left font-bold sticky left-0 bg-stone-50 dark:bg-slate-950 min-w-40">
                               Kode
                             </th>
                             {docMatrix.documents.map((d) => (
@@ -4533,50 +5476,106 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
-                          {docMatrix.rows.map((row) => (
-                            <tr key={row.code.id}>
-                              <td className="p-2.5 font-semibold sticky left-0 bg-white dark:bg-slate-900 border-r border-stone-100 dark:border-slate-800">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                    style={{ backgroundColor: row.code.color }}
-                                  />
-                                  <span>{row.code.name}</span>
-                                </div>
-                              </td>
-                              {row.countsByDoc.map((cnt, dIdx) => {
-                                const doc = docMatrix.documents[dIdx];
-                                const pct =
-                                  row.total > 0 ? Math.round((cnt / row.total) * 100) : 0;
-                                return (
-                                  <td
-                                    key={doc.id}
-                                    onClick={() => {
-                                      if (cnt > 0) {
-                                        setActiveDocId(doc.id);
-                                        setActiveTab('reader');
-                                      }
-                                    }}
-                                    style={
-                                      cnt > 0
-                                        ? { backgroundColor: 'rgba(15, 118, 110, 0.14)' }
-                                        : undefined
-                                    }
-                                    className={`p-2 text-center font-mono tabular-nums ${
-                                      cnt > 0
-                                        ? 'font-bold text-[#0F766E] dark:text-teal-300 cursor-pointer hover:underline'
-                                        : 'text-slate-400'
-                                    }`}
-                                  >
-                                    {matrixShowPct ? `${pct}%` : cnt}
+                          {(() => {
+                            const rgbMatrix = hexToRgbTuple(matrixCustomColor);
+                            const orderedRows =
+                              matrixCellStyle === 'tree_grouped'
+                                ? hierarchicalCodes.treeOrder
+                                    .map((t) => ({
+                                      row: docMatrix.rows.find((r) => r.code.id === t.code.id),
+                                      depth: t.depth,
+                                    }))
+                                    .filter((x): x is { row: (typeof docMatrix.rows)[number]; depth: number } => Boolean(x.row))
+                                : docMatrix.rows.map((row) => ({ row, depth: 0 }));
+
+                            return orderedRows.map(({ row, depth }) => {
+                              const maxRow = Math.max(1, ...row.countsByDoc);
+                              return (
+                                <tr key={row.code.id}>
+                                  <td className="p-2.5 font-semibold sticky left-0 bg-white dark:bg-slate-900 border-r border-stone-100 dark:border-slate-800">
+                                    <div
+                                      style={{ paddingLeft: `${depth * 14}px` }}
+                                      className="flex items-center gap-1.5"
+                                    >
+                                      {depth > 0 && (
+                                        <span className="font-mono text-[10px] text-slate-400">└</span>
+                                      )}
+                                      <input
+                                        type="color"
+                                        value={row.code.color}
+                                        onChange={(e) => handleUpdateCodeColor(row.code.id, e.target.value)}
+                                        aria-label={`Warna ${row.code.name}`}
+                                        className="w-3.5 h-3.5 rounded border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                                      />
+                                      <span>{row.code.name}</span>
+                                    </div>
                                   </td>
-                                );
-                              })}
-                              <td className="p-2.5 text-right font-mono tabular-nums font-bold">
-                                {row.total}
-                              </td>
-                            </tr>
-                          ))}
+                                  {row.countsByDoc.map((cnt, dIdx) => {
+                                    const doc = docMatrix.documents[dIdx];
+                                    const pct =
+                                      row.total > 0 ? Math.round((cnt / row.total) * 100) : 0;
+                                    const ratio = cnt > 0 ? Math.max(0.18, cnt / maxRow) : 0;
+                                    const dispVal = matrixShowPct ? `${pct}%` : cnt;
+                                    return (
+                                      <td
+                                        key={doc.id}
+                                        onClick={() => {
+                                          if (cnt > 0) {
+                                            setActiveDocId(doc.id);
+                                            setActiveTab('reader');
+                                          }
+                                        }}
+                                        style={
+                                          cnt > 0 && (matrixCellStyle === 'heatmap' || matrixCellStyle === 'tree_grouped')
+                                            ? { backgroundColor: `rgba(${rgbMatrix}, ${(ratio * 0.32).toFixed(2)})` }
+                                            : undefined
+                                        }
+                                        className={`p-2 text-center font-mono tabular-nums ${
+                                          cnt > 0
+                                            ? 'font-bold text-slate-900 dark:text-white cursor-pointer hover:underline'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {matrixCellStyle === 'bars' ? (
+                                          <div className="flex flex-col items-center gap-0.5">
+                                            <span className="text-[10px]">{dispVal}</span>
+                                            <div className="w-14 h-1.5 rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
+                                              <div
+                                                className="h-full rounded-full"
+                                                style={{
+                                                  width: `${Math.round(ratio * 100)}%`,
+                                                  backgroundColor: matrixCustomColor,
+                                                }}
+                                              />
+                                            </div>
+                                          </div>
+                                        ) : matrixCellStyle === 'dots' ? (
+                                          cnt > 0 ? (
+                                            <span
+                                              style={{ backgroundColor: matrixCustomColor }}
+                                              className="inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full text-[10px] font-bold text-white"
+                                            >
+                                              {dispVal}
+                                            </span>
+                                          ) : (
+                                            '·'
+                                          )
+                                        ) : (
+                                          dispVal
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                  <td
+                                    style={{ color: matrixCustomColor }}
+                                    className="p-2.5 text-right font-mono tabular-nums font-bold"
+                                  >
+                                    {row.total}
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()}
                         </tbody>
                       </table>
                     </div>
@@ -5398,8 +6397,27 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               </div>
 
               {aiLoading && (
-                <div className="p-3 rounded-lg bg-stone-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  {aiBatchProgress || 'Menghubungi Gemini untuk memproses analisis...'}
+                <div
+                  data-testid="qual-ai-progress"
+                  className="p-3 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-[#0F766E] animate-pulse shrink-0" />
+                      <span className="truncate">
+                        {aiBatchProgress || 'Menghubungi Gemini untuk memproses analisis...'}
+                      </span>
+                    </span>
+                    <span className="font-mono tabular-nums shrink-0">
+                      {aiProgressPct > 0 ? `${aiProgressPct}%` : '...'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-teal-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#0F766E] transition-all duration-300"
+                      style={{ width: `${Math.max(12, aiProgressPct || 35)}%` }}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -5791,6 +6809,23 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-3 py-2"
                 />
               </div>
+
+              {aiLoading && (
+                <div className="p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                    <span>{aiBatchProgress || 'Menyusun Codebook bersama Gemini AI...'}</span>
+                    <span className="font-mono tabular-nums">
+                      {aiProgressPct > 0 ? `${aiProgressPct}%` : '...'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-teal-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#0F766E] transition-all duration-300"
+                      style={{ width: `${Math.max(20, aiProgressPct || 40)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {aiError && (
                 <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300">

@@ -14,9 +14,11 @@ import {
   computeCodePairLinkage,
   computeWordFrequencies,
   computeWordStats,
+  detectSpeakersInTranscript,
   exportCodebookToXlsxBytes,
   exportQualitativeToDocxBytes,
   exportResearchReportToDocxBytes,
+  findSpeakerUtteranceSpans,
   inferLocalCodeRelations,
   packWordCloudLayout,
   parseCodebookEntries,
@@ -316,8 +318,18 @@ test('buildLocalResearchReportDraft and exportResearchReportToDocxBytes include 
       scripts: [],
       reports: [],
     },
-    'id'
+    'id',
+    {
+      degreeLevel: 'tesis',
+      studyProgram: 'Kesehatan Masyarakat',
+      researchAspects: ['Akses Transportasi', 'Peran Tenaga Kesehatan'],
+    }
   );
+  assert.ok(draft.includes('BAB IV'));
+  assert.ok(draft.includes('HASIL PENELITIAN DAN PEMBAHASAN'));
+  assert.ok(draft.includes('Kesehatan Masyarakat'));
+  assert.ok(draft.includes('Tesis (S2)'));
+  assert.ok(draft.includes('Akses Transportasi'));
   assert.ok(draft.includes('Studi Akses Puskesmas Pedesaan'));
   assert.ok(draft.includes('Analisis Frekuensi Kata (Word Count)'));
   assert.ok(draft.includes('puskesmas'));
@@ -331,6 +343,7 @@ test('buildLocalResearchReportDraft and exportResearchReportToDocxBytes include 
   const zip = await JSZip.loadAsync(docxBytes);
   const xml = await zip.file('word/document.xml')?.async('string');
   assert.ok(xml && xml.includes('Studi Akses Puskesmas Pedesaan'));
+  assert.ok(xml && xml.includes('<w:tbl>'));
 });
 
 test('packWordCloudLayout packs words inside rectangular box with zero overlaps', () => {
@@ -367,3 +380,44 @@ test('packWordCloudLayout packs words inside rectangular box with zero overlaps'
     }
   }
 });
+
+test('detectSpeakersInTranscript and findSpeakerUtteranceSpans match multi-turn and multi-line speaker blocks with exact offsets', () => {
+  const transcript = [
+    'Pembawa Acara: Selamat pagi Bapak Ibu sekalian, bagaimana akses layanan?',
+    'Kami ingin mendengar pengalaman langsung di lapangan.',
+    '',
+    'Ibu Sari: Antrean di pagi hari sering penuh.',
+    'Pembawa Acara - Baik terima kasih Ibu Sari, bagaimana dengan Pak Budi?',
+    '[Pembicara 2]: Biaya transportasi masih berat bagi warga.',
+    'Terutama saat musim hujan.',
+  ].join('\n');
+
+  const detected = detectSpeakersInTranscript(transcript);
+  assert.equal(detected.length, 3);
+  const host = detected.find((d) => d.name.toLowerCase() === 'pembawa acara');
+  const sari = detected.find((d) => d.name.toLowerCase() === 'ibu sari');
+  const spk2 = detected.find((d) => d.name.toLowerCase() === 'pembicara 2');
+  assert.equal(host?.turnCount, 2);
+  assert.equal(sari?.turnCount, 1);
+  assert.equal(spk2?.turnCount, 1);
+
+  const hostSpans = findSpeakerUtteranceSpans(transcript, 'pembawa acara');
+  assert.equal(hostSpans.length, 2);
+  for (const sp of hostSpans) {
+    assert.equal(transcript.slice(sp.startOffset, sp.endOffset), sp.exactText);
+  }
+  assert.ok(hostSpans[0].exactText.includes('Kami ingin mendengar pengalaman langsung'));
+  assert.ok(hostSpans[1].exactText.startsWith('Pembawa Acara - Baik terima kasih'));
+
+  const spk2BodyOnly = findSpeakerUtteranceSpans(transcript, 'Pembicara 2', {
+    includeSpeakerPrefix: false,
+  });
+  assert.equal(spk2BodyOnly.length, 1);
+  assert.equal(
+    transcript.slice(spk2BodyOnly[0].startOffset, spk2BodyOnly[0].endOffset),
+    spk2BodyOnly[0].exactText
+  );
+  assert.ok(spk2BodyOnly[0].exactText.startsWith('Biaya transportasi masih berat'));
+  assert.ok(spk2BodyOnly[0].exactText.endsWith('musim hujan.'));
+});
+

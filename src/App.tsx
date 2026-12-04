@@ -692,6 +692,7 @@ export default function App() {
                       lang={lang}
                       project={activeProject}
                       onUpdateReports={handleUpdateReports}
+                      onUpdateQualitative={handleUpdateQualitative}
                       onNavigateModule={setActiveModule}
                     />
                   ) : (

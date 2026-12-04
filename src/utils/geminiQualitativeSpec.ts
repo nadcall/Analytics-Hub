@@ -30,6 +30,9 @@ export interface QualitativeAiPayload {
   matrixSummary?: string;
   quotationsSummary?: string;
   studyTitle?: string;
+  studyProgram?: string;
+  researchAspects?: string[];
+  degreeLevel?: 'skripsi' | 'tesis' | 'disertasi';
   researchFocus?: string;
   keywords?: string[];
   documentsSummary?: string;
@@ -110,6 +113,9 @@ export function buildQualitativeGeminiRequest(
     matrixSummary,
     quotationsSummary,
     studyTitle,
+    studyProgram,
+    researchAspects,
+    degreeLevel,
     researchFocus,
     keywords,
     documentsSummary,
@@ -205,12 +211,36 @@ export function buildQualitativeGeminiRequest(
   }
 
   if (action === 'write_full_report') {
-    const title = studyTitle?.trim() || 'Laporan Penelitian';
+    const title = studyTitle?.trim() || 'Penelitian Kualitatif & Analitik';
+    const degreeLabel =
+      degreeLevel === 'disertasi'
+        ? 'Disertasi (S3)'
+        : degreeLevel === 'tesis'
+          ? 'Tesis (S2)'
+          : 'Skripsi (S1)';
+    const depthGuidance =
+      degreeLevel === 'disertasi'
+        ? 'Kedalaman level Disertasi (S3): tuntut sintesis epistemologis/teoretis mendalam, identifikasi kontradiksi kasus, proposisi konseptual baru, serta implikasi kebaruan keilmuan.'
+        : degreeLevel === 'tesis'
+          ? 'Kedalaman level Tesis (S2): tuntut analisis interpretatif lintas-kasus, relasi proposisional antar-tema, serta pengaitan analitis dengan literatur bidang keilmuan.'
+          : 'Kedalaman level Skripsi (S1): sistematis, jernih, menguraikan fakta empiris kutipan wawancara secara runtut dan membahas makna temuan secara operasional.';
+    const cleanAspects = Array.isArray(researchAspects)
+      ? researchAspects.map((a) => String(a).trim()).filter(Boolean)
+      : [];
+
     return {
       request: {
         contents: [
-          `Tulislah naskah laporan hasil penelitian akademik yang lengkap, mendalam, dan siap terbit dalam format Markdown untuk penelitian berjudul "${title}".`,
-          researchFocus?.trim() ? `Deskripsi / Fokus Penelitian:\n${researchFocus.trim()}` : '',
+          `Susunlah naskah lengkap **BAB IV HASIL PENELITIAN DAN PEMBAHASAN** standar ${degreeLabel} dalam format Markdown akademik Bahasa Indonesia yang sistematis, mendalam, dan siap pakai untuk penelitian berjudul "${title}".`,
+          studyProgram?.trim()
+            ? `PROGRAM STUDI / BIDANG KEILMUAN: **${studyProgram.trim()}**. Selaraskan istilah, kerangka pembahasan, sudut pandang analisis, serta rekomendasi praktis/teoretis dengan disiplin ilmu ${studyProgram.trim()}.`
+            : '',
+          cleanAspects.length > 0
+            ? `ASPEK-ASPEK PENELITIAN YANG WAJIB DIURAIKAN (${cleanAspects.length} aspek): ${cleanAspects
+                .map((a, idx) => `${idx + 1}. ${a}`)
+                .join('; ')}. Pastikan Sub-bab 4.3 & 4.6 membedah temuan serta penjelasan setiap aspek ini secara terstruktur.`
+            : '',
+          researchFocus?.trim() ? `Rumusan Fokus / Pertanyaan Riset:\n${researchFocus.trim()}` : '',
           documentsSummary?.trim()
             ? `Ringkasan Dokumen & Narasumber:\n${documentsSummary.slice(0, 10000)}`
             : '',
@@ -218,7 +248,7 @@ export function buildQualitativeGeminiRequest(
             ? `Grup Dokumen & Perbandingan Lintas Kelompok:\n${documentGroupsSummary.slice(0, 4000)}`
             : '',
           existingCodes && existingCodes.length > 0
-            ? `Codebook (Tema & Kode): ${existingCodes.join(', ')}`
+            ? `Codebook (Tema & Sub-kode): ${existingCodes.join(', ')}`
             : '',
           wordCountSummary?.trim()
             ? `Statistik Word Count (Kata Terbanyak):\n${wordCountSummary.slice(0, 4000)}`
@@ -236,12 +266,31 @@ export function buildQualitativeGeminiRequest(
           quantAnalysesSummary?.trim()
             ? `Temuan Statistik Kuantitatif:\n${quantAnalysesSummary.slice(0, 6000)}`
             : '',
-          'Struktur tulisan wajib mencakup: (1) Pendahuluan & Konteks Metodologis, (2) Profil Data, Grup Narasumber & Analisis Word Count (sertakan tabel Markdown kata terbanyak), (3) Hasil & Pembahasan Mendalam per Tema lengkap dengan kutipan langsung (blockquote > "..."), (4) Matriks Keterikatan Kode & Perbandingan Grup Dokumen (sertakan tabel Markdown matriks), (5) Dinamika Hubungan Kausal Antar-Tema (Network View & alasan logis tiap hubungan), dan (6) Kesimpulan serta Rekomendasi Praktis/Akademik. Tulis dalam Bahasa Indonesia akademik yang mengalir alami dan setia pada angka serta kutipan verbatim.',
+          `FORMAT WAJIB BAB IV (${degreeLabel}) & PANDUAN PENJELASAN:
+Mulai dengan judul:
+# BAB IV
+## HASIL PENELITIAN DAN PEMBAHASAN
+
+Susun sub-bab bernomor berikut secara berurutan dan kaya penjelasan:
+### 4.1 Gambaran Umum Data, Narasumber, dan Karakteristik Korpus
+(Sertakan tabel profil sumber data/grup narasumber + paragraf narasi penjelasan metodologis & kejenuhan data).
+### 4.2 Analisis Sebaran Leksikal dan Frekuensi Kata Kunci (Word Count)
+(Sertakan tabel Markdown peringkat kata kunci terbanyak + paragraf penjelasan makna dominasi kata dalam konteks penelitian).
+### 4.3 Paparan Hasil Penelitian Berdasarkan Aspek dan Tema Tematik
+(Sajikan tabel distribusi frekuensi kode, lalu bedah tiap ${cleanAspects.length > 0 ? 'Aspek Penelitian & ' : ''}Tema Utama beserta Sub-tema secara mendalam; wajib sertakan kutipan wawancara langsung format \`> "..."\` lengkap dengan penjelasan analitis peneliti sebelum & sesudah kutipan).
+### 4.4 Analisis Matriks Perbandingan Grup dan Keterikatan Antar-Kode
+(Sertakan tabel Markdown Matriks Grup Dokumen bila tersedia & Matriks Co-Occurrence antar-kode, diikuti paragraf interpretasi pola keterikatan).
+### 4.5 Model Konseptual dan Dinamika Hubungan Kausal (Network View)
+(Sertakan tabel Markdown relasi sumber–hubungan–tujuan–alasan logis + penjelasan mendalam alur kausal/mitigasi/dukungan antar-konsep).
+${quantAnalysesSummary?.trim() ? '### 4.6 Integrasi Temuan Statistik Kuantitatif (Triangulasi Mixed-Methods)\n(Uraikan tabel APA statistik & konvergensi dengan temuan kualitatif).\n### 4.7' : '### 4.6'} Pembahasan Akademik & Implikasi Bidang ${studyProgram?.trim() || 'Terkait'}
+(${depthGuidance} Uraikan sintesis konseptual terhadap ${cleanAspects.length > 0 ? 'setiap aspek penelitian' : 'seluruh temuan utama'}, keterbatasan, dan implikasi praktis/kebijakan).
+
+PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas tanpa mengarang responden atau angka fiktif.`,
         ]
           .filter(Boolean)
           .join('\n\n'),
         systemInstruction:
-          'Anda adalah peneliti senior dan penulis artikel jurnal ilmiah bereputasi. Susun naskah penelitian yang koheren, analitis, dilengkapi tabel word count, matriks perbandingan grup/kode, serta logika relasi konseptual, setia pada kutipan verbatim dan angka yang diberikan tanpa mengarang data baru.',
+          `Anda adalah guru besar pembimbing metodologi penelitian ${degreeLabel}${studyProgram?.trim() ? ` di bidang ${studyProgram.trim()}` : ''}. Susun BAB IV Hasil Penelitian dan Pembahasan berstandar jurnal/skripsi/tesis/disertasi Indonesia dengan paragraf naratif mengalir, penjelasan analitik di setiap tabel & kutipan, serta kesetiaan mutlak pada data empiris yang tersedia.`,
         resultField: 'reportMarkdown',
       },
     };
@@ -252,9 +301,12 @@ export function buildQualitativeGeminiRequest(
     const cleanKeywords = Array.isArray(keywords)
       ? keywords.map((k) => String(k).trim()).filter(Boolean)
       : [];
-    if (!title && cleanKeywords.length === 0) {
+    const cleanAspects = Array.isArray(researchAspects)
+      ? researchAspects.map((a) => String(a).trim()).filter(Boolean)
+      : [];
+    if (!title && cleanKeywords.length === 0 && cleanAspects.length === 0) {
       return {
-        error: 'Judul penelitian atau minimal 1 kata kunci wajib diisi untuk menyusun codebook.',
+        error: 'Judul penelitian, prodi/aspek, atau minimal 1 kata kunci wajib diisi untuk menyusun codebook.',
       };
     }
     return {
@@ -262,6 +314,12 @@ export function buildQualitativeGeminiRequest(
         contents: [
           `Susun struktur Codebook penelitian kualitatif yang relevan dan operasional:`,
           title ? `JUDUL PENELITIAN: "${title}"` : '',
+          studyProgram?.trim()
+            ? `PROGRAM STUDI / DISIPLIN ILMU: "${studyProgram.trim()}". Gunakan terminologi konseptual khas bidang ${studyProgram.trim()}.`
+            : '',
+          cleanAspects.length > 0
+            ? `ASPEK PENELITIAN UTAMA (${cleanAspects.length} aspek): ${cleanAspects.map((a) => `"${a}"`).join(', ')}. Jadikan aspek-aspek ini sebagai tema induk atau pastikan setiap aspek tercakup penuh.`
+            : '',
           cleanKeywords.length > 0
             ? `KATA KUNCI TOPIK PENELITIAN (${cleanKeywords.length} kata kunci): ${cleanKeywords.map((k) => `"${k}"`).join(', ')}. Pastikan seluruh kata kunci ini terakomodasi dalam kelompok tema (groupName) dan sub-kode yang tepat.`
             : '',
@@ -274,7 +332,7 @@ export function buildQualitativeGeminiRequest(
           .filter(Boolean)
           .join('\n\n'),
         systemInstruction:
-          'Anda adalah ahli metodologi penelitian kualitatif. Susun codebook hierarkis lengkap (3-5 groups, setiap group wajib berisi array codes minimal 3 item dengan name & definition <= 15 kata, serta color hex seperti #0F766E).',
+          `Anda adalah ahli metodologi penelitian kualitatif${studyProgram?.trim() ? ` bidang ${studyProgram.trim()}` : ''}. Susun codebook hierarkis lengkap (3-5 groups, setiap group wajib berisi array codes minimal 3 item dengan name & definition <= 15 kata, serta color hex seperti #0F766E).`,
         responseSchema: {
           type: Type.OBJECT,
           properties: {

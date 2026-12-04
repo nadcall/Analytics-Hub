@@ -1453,9 +1453,16 @@ const REPORT_RELATION_LABEL_ID: Record<QualRelationType, string> = {
 // FULL RESEARCH REPORT GENERATOR (QUALITATIVE + QUANTITATIVE) & DOCX EXPORTER
 // ============================================================================
 
+export interface AcademicReportOptions {
+  degreeLevel?: 'skripsi' | 'tesis' | 'disertasi';
+  studyProgram?: string;
+  researchAspects?: string[];
+}
+
 export function buildLocalResearchReportDraft(
   project: import('../types/project').NadProject,
-  lang: import('../types/project').Language
+  lang: import('../types/project').Language,
+  options?: AcademicReportOptions
 ): string {
   const qual = project.qualitative;
   const analyses = project.analyses ?? [];
@@ -1464,40 +1471,90 @@ export function buildLocalResearchReportDraft(
   const quoteCount = qual.quotations.length;
   const groups = qual.documentGroups ?? [];
   const isId = lang === 'id';
+  const degree = options?.degreeLevel ?? 'skripsi';
+  const degreeLabel =
+    degree === 'disertasi' ? 'Disertasi (S3)' : degree === 'tesis' ? 'Tesis (S2)' : 'Skripsi (S1)';
+  const prodi = options?.studyProgram?.trim() || '';
+  const aspects = (options?.researchAspects ?? []).map((a) => a.trim()).filter(Boolean);
 
   const lines: string[] = [];
-  lines.push(`# ${project.manifest.name}`);
-  lines.push(
-    isId
-      ? `*Disusun oleh ${project.manifest.author} · ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })} · AnalyticsHub (nothink by nad)*`
-      : `*Prepared by ${project.manifest.author} · ${new Date().toLocaleDateString('en-US')} · AnalyticsHub (nothink by nad)*`
-  );
+  if (isId) {
+    lines.push(`# BAB IV`);
+    lines.push(`## HASIL PENELITIAN DAN PEMBAHASAN`);
+    lines.push(`**Judul Penelitian:** ${project.manifest.name}`);
+    if (prodi) {
+      lines.push(`**Program Studi / Bidang Keilmuan:** ${prodi} *(Format ${degreeLabel})*`);
+    } else {
+      lines.push(`**Format Naskah Akademik:** ${degreeLabel}`);
+    }
+    if (aspects.length > 0) {
+      lines.push(`**Fokus Aspek Penelitian:** ${aspects.join(' · ')}`);
+    }
+    lines.push(
+      `*Disusun oleh ${project.manifest.author} · ${new Date().toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      })} · AnalyticsHub (nothink by nad)*`
+    );
+  } else {
+    lines.push(`# CHAPTER IV`);
+    lines.push(`## RESEARCH RESULTS AND DISCUSSION`);
+    lines.push(`**Study Title:** ${project.manifest.name}`);
+    if (prodi) lines.push(`**Study Program:** ${prodi} *(${degreeLabel})*`);
+    if (aspects.length > 0) lines.push(`**Research Aspects:** ${aspects.join(' · ')}`);
+    lines.push(`*Prepared by ${project.manifest.author} · ${new Date().toLocaleDateString('en-US')} · AnalyticsHub (nothink by nad)*`);
+  }
   lines.push('');
 
-  lines.push(isId ? '## 1. Ringkasan Penelitian & Metodologi' : '## 1. Research Overview & Methodology');
+  lines.push(
+    isId
+      ? '### 4.1 Gambaran Umum Data, Narasumber, dan Karakteristik Korpus'
+      : '### 4.1 Overview of Research Data, Informants, and Corpus Profile'
+  );
   if (project.manifest.description) {
     lines.push(project.manifest.description);
     lines.push('');
   }
   lines.push(
     isId
-      ? `Laporan penelitian ini menyajikan sintesis temuan berbasis data lokal dari ${docCount} dokumen wawancara/sumber kualitatif${groups.length > 0 ? ` (${groups.length} grup dokumen)` : ''}, ${codeCount} kode tematik dalam codebook, ${quoteCount} kutipan verbatim terkode, ${qual.relations.length} relasi konseptual, serta ${analyses.length} hasil analisis statistik kuantitatif.`
-      : `This research report synthesizes local findings from ${docCount} qualitative documents${groups.length > 0 ? ` (${groups.length} document groups)` : ''}, ${codeCount} thematic codes, ${quoteCount} coded quotations, ${qual.relations.length} conceptual network links, and ${analyses.length} saved statistical analyses.`
+      ? `Penelitian ${prodi ? `pada bidang **${prodi}** ` : ''}ini memadukan analisis data empiris yang terkumpul dari **${docCount} dokumen wawancara/sumber kualitatif**${groups.length > 0 ? ` yang terklasifikasi dalam **${groups.length} grup narasumber**` : ''}, terstruktur ke dalam **${codeCount} kode tematik** pada codebook, **${quoteCount} kutipan verbatim terkode**, **${qual.relations.length} relasi konseptual**, serta **${analyses.length} luaran analisis statistik kuantitatif**. Pada sub-bab ini disajikan karakteristik sumber data sebagai landasan kontekstual sebelum penafsiran tematik${aspects.length > 0 ? ` terhadap ${aspects.length} aspek penelitian (${aspects.join(', ')})` : ''}.`
+      : `This research report synthesizes local findings from **${docCount} qualitative documents**${groups.length > 0 ? ` (**${groups.length} document groups**)` : ''}, **${codeCount} thematic codes**, **${quoteCount} coded quotations**, **${qual.relations.length} conceptual network links**, and **${analyses.length} saved statistical analyses**.`
   );
   lines.push('');
+
+  if (docCount > 0) {
+    lines.push(
+      isId
+        ? '| No | Dokumen / Sesi Wawancara | Narasumber & Peran | Grup Klasifikasi | Jumlah Kutipan |'
+        : '| No | Document / Session | Informant & Role | Group | Coded Quotes |'
+    );
+    lines.push('| --- | --- | --- | --- | --- |');
+    qual.documents.forEach((doc, idx) => {
+      const qCnt = qual.quotations.filter((q) => q.documentId === doc.id).length;
+      const docGroups = groups.filter((g) => g.documentIds.includes(doc.id)).map((g) => g.name);
+      const subj = [doc.attributes.participant, doc.attributes.role, doc.attributes.location]
+        .filter(Boolean)
+        .join(' / ') || '-';
+      lines.push(
+        `| ${idx + 1} | ${doc.title} | ${subj} | ${docGroups.join(', ') || '-'} | ${qCnt} |`
+      );
+    });
+    lines.push('');
+  }
 
   // Word Count Summary Table
   const wordStats = computeWordStats(qual, 15);
   if (wordStats.items.length > 0) {
     lines.push(
       isId
-        ? '## 2. Analisis Frekuensi Kata (Word Count)'
-        : '## 2. Word Count & Lexical Frequency'
+        ? '### 4.2 Analisis Frekuensi Kata (Word Count) & Penekanan Wacana'
+        : '### 4.2 Word Count & Lexical Frequency Analysis'
     );
     lines.push(
       isId
-        ? `Dari seluruh korpus dokumen teridentifikasi **${wordStats.totalTokens} kata bermakna** dengan **${wordStats.uniqueTokens} kosakata unik** (setelah penyaringan kata tugas). Berikut 15 kata yang paling dominan muncul:`
-        : `Across all documents, **${wordStats.totalTokens} meaningful tokens** (**${wordStats.uniqueTokens} unique words**) were analyzed. Top 15 words:`
+        ? `Penelusuran leksikal atas seluruh korpus transkrip mengidentifikasi **${wordStats.totalTokens} kata bermakna** dengan **${wordStats.uniqueTokens} kosakata unik** setelah penyaringan kata hubung. Dominasi kata kunci teratas mencerminkan isu-isu yang paling sering muncul secara spontan dalam tuturan narasumber:`
+        : `Across all documents, **${wordStats.totalTokens} meaningful tokens** (**${wordStats.uniqueTokens} unique words**) were analyzed. Top 15 keywords:`
     );
     lines.push('');
     lines.push(isId ? '| Peringkat | Kata Kunci | Frekuensi | Proporsi (%) |' : '| Rank | Word | Count | Share (%) |');
@@ -1506,124 +1563,143 @@ export function buildLocalResearchReportDraft(
       lines.push(`| ${idx + 1} | ${item.word} | ${item.count} | ${item.percentage.toFixed(1)}% |`);
     });
     lines.push('');
-  }
-
-  if (docCount > 0) {
+    const topWords = wordStats.items
+      .slice(0, 4)
+      .map((w) => `"${w.word}" (${w.count} kali)`)
+      .join(', ');
     lines.push(
       isId
-        ? '## 3. Profil Dokumen & Grup Narasumber'
-        : '## 3. Qualitative Data Sources & Document Groups'
+        ? `**Penjelasan Leksikal:** Kata ${topWords} mendominasi percakapan narasumber${prodi ? ` dan menjadi penanda empiris utama yang relevan dengan kajian **${prodi}**` : ''}. Tingginya kemunculan istilah tersebut mengindikasikan fokus pengalaman subjektif partisipan yang kemudian dikonfirmasi melalui pengkodean tematik pada sub-bab berikutnya.`
+        : `**Lexical Interpretation:** Terms such as ${topWords} dominate informant narratives, signaling core empirical concerns explored further in thematic coding.`
     );
-    if (groups.length > 0) {
-      lines.push(isId ? '**Pengelompokan Grup Dokumen:**' : '**Document Group Mapping:**');
-      for (const grp of groups) {
-        const memberNames = grp.documentIds
-          .map((id) => qual.documents.find((d) => d.id === id)?.title)
-          .filter(Boolean);
-        lines.push(
-          `- **${grp.name}** (${memberNames.length} dokumen): ${memberNames.join(', ') || '-'}${grp.description ? ` — *${grp.description}*` : ''}`
-        );
-      }
-      lines.push('');
-    }
-    for (const doc of qual.documents) {
-      const docQuotes = qual.quotations.filter((q) => q.documentId === doc.id);
-      const docGroups = groups.filter((g) => g.documentIds.includes(doc.id)).map((g) => g.name);
-      const attrs = [
-        doc.attributes.participant ? `Narasumber: ${doc.attributes.participant}` : '',
-        doc.attributes.role ? `Peran: ${doc.attributes.role}` : '',
-        doc.attributes.location ? `Lokasi: ${doc.attributes.location}` : '',
-        docGroups.length > 0 ? `Grup: ${docGroups.join(', ')}` : '',
-        `Sumber: ${doc.sourceType.toUpperCase()}`,
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      lines.push(`### ${doc.title}`);
-      lines.push(
-        isId
-          ? `${attrs}. Pada dokumen ini teridentifikasi ${docQuotes.length} segmen kutipan penting.`
-          : `${attrs}. Identified ${docQuotes.length} coded quotations in this document.`
-      );
-      if (docQuotes.length > 0) {
-        for (const q of docQuotes) {
-          const cNames = q.codeIds
-            .map((cid) => qual.codes.find((c) => c.id === cid)?.name ?? cid)
-            .join(', ');
-          const pageNote = q.pageNumber ? ` (Hal. ${q.pageNumber})` : '';
-          lines.push(`- **[${cNames}]**${pageNote}: "${q.exactText}"${q.comment ? ` — *${q.comment}*` : ''}`);
-        }
-      }
-      lines.push('');
-    }
+    lines.push('');
   }
 
   if (codeCount > 0) {
     lines.push(
       isId
-        ? '## 4. Hasil & Pembahasan Tematik (Codebook & Distribusi)'
-        : '## 4. Thematic Findings & Code Frequency Distribution'
+        ? '### 4.3 Hasil Penelitian & Pembahasan Tematik (Codebook, Aspek & Kutipan Verbatim)'
+        : '### 4.3 Thematic Findings, Research Aspects & Verbatim Evidence'
     );
+
     const freqs = computeCodeFrequencies(qual);
     const totalCodedTags = freqs.reduce((acc, f) => acc + f.count, 0);
-    lines.push(isId ? '| Kode | Induk Tema | Frekuensi Kutipan | Proporsi (%) |' : '| Code | Parent | Count | Share (%) |');
-    lines.push('| --- | --- | --- | --- |');
+    lines.push(
+      isId
+        ? `Tabel 4.2 merangkum sebaran frekuensi pengkodean lintas seluruh sumber wawancara (total **${totalCodedTags} kemunculan kode**), yang menjadi ukuran empiris mengenai kuatnya penekanan tiap tema:`
+        : `Table 4.2 summarizes code grounding across all documents (**${totalCodedTags} coded occurrences**):`
+    );
+    lines.push('');
+    lines.push(
+      isId
+        ? '| Kode / Kategori | Induk Tema | Frekuensi Kutipan | Proporsi (%) | Definisi Operasional |'
+        : '| Code | Parent Theme | Count | Share (%) | Operational Definition |'
+    );
+    lines.push('| --- | --- | --- | --- | --- |');
     for (const { code, count } of freqs) {
       const parentName = code.parentId
         ? qual.codes.find((p) => p.id === code.parentId)?.name ?? '-'
         : '-';
       const pct = totalCodedTags > 0 ? ((count / totalCodedTags) * 100).toFixed(1) : '0.0';
-      lines.push(`| ${code.name} | ${parentName} | ${count} | ${pct}% |`);
+      lines.push(`| ${code.name} | ${parentName} | ${count} | ${pct}% | ${code.definition || '-'} |`);
     }
     lines.push('');
 
+    if (aspects.length > 0) {
+      lines.push(
+        isId
+          ? `#### Pemetaan Aspek-Aspek Fokus Penelitian`
+          : `#### Mapping Against Research Aspects`
+      );
+      aspects.forEach((asp, aIdx) => {
+        const words = asp.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+        const relatedCodes = freqs.filter(({ code }) => {
+          const hay = `${code.name} ${code.definition ?? ''}`.toLowerCase();
+          return words.some((w) => hay.includes(w));
+        });
+        lines.push(
+          isId
+            ? `- **Aspek ${aIdx + 1}: ${asp}** — ${
+                relatedCodes.length > 0
+                  ? `Terkonfirmasi pada kode ${relatedCodes
+                      .map((r) => `**${r.code.name}** (${r.count} kutipan)`)
+                      .join(', ')}.`
+                  : `Menjadi kerangka interpretasi lintas-tema yang diperdalam pada uraian pembahasan tematik dan sub-bab 4.6.`
+              }`
+            : `- **Aspect ${aIdx + 1}: ${asp}**`
+        );
+      });
+      lines.push('');
+    }
+
     const idSet = new Set(qual.codes.map((c) => c.id));
     const roots = qual.codes.filter((c) => !c.parentId || !idSet.has(c.parentId));
-    for (const root of roots) {
+    roots.forEach((root, rIdx) => {
       const children = qual.codes.filter((c) => c.parentId === root.id);
       const rootQuotes = qual.quotations.filter((q) => q.codeIds.includes(root.id));
-      lines.push(`### Tema: ${root.name}`);
-      if (root.definition) {
-        lines.push(root.definition);
-      }
+      const totalCluster =
+        rootQuotes.length +
+        children.reduce(
+          (acc, ch) => acc + qual.quotations.filter((q) => q.codeIds.includes(ch.id)).length,
+          0
+        );
+      lines.push(`#### 4.3.${rIdx + 1} Tema: ${root.name}`);
+      lines.push(
+        isId
+          ? `Tema **${root.name}** mencatat akumulasi **${totalCluster} kutipan** dalam klaster hierarkinya.${root.definition ? ` Secara konseptual, tema ini merujuk pada: *${root.definition}*.` : ''}`
+          : `Theme **${root.name}** accumulated **${totalCluster} coded quotations**. ${root.definition ?? ''}`
+      );
       if (rootQuotes.length > 0) {
         lines.push(
           isId
-            ? `Ditemukan ${rootQuotes.length} kutipan langsung yang mengonfirmasi tema ini:`
+            ? `Temuan empiris dari wawancara menunjukkan pola pernyataan informan sebagai berikut:`
             : `${rootQuotes.length} direct quotations support this theme:`
         );
         for (const q of rootQuotes.slice(0, 6)) {
           const docTitle = qual.documents.find((d) => d.id === q.documentId)?.title ?? 'Dokumen';
-          lines.push(`> "${q.exactText}" — *(${docTitle})*`);
+          lines.push(`> "${q.exactText}" — *(${docTitle}${q.pageNumber ? `, Hal. ${q.pageNumber}` : ''})*`);
+          if (q.comment) {
+            lines.push(
+              isId ? `*Penjelasan Analitik:* ${q.comment}` : `*Analytic Note:* ${q.comment}`
+            );
+          }
         }
       }
       for (const child of children) {
         const childQuotes = qual.quotations.filter((q) => q.codeIds.includes(child.id));
         lines.push(
-          `- **Sub-tema ${child.name}** (${childQuotes.length} kutipan)${child.definition ? `: ${child.definition}` : ''}`
+          `- **Sub-tema ${child.name}** (**${childQuotes.length} kutipan**)${child.definition ? `: ${child.definition}` : ''}`
         );
         for (const cq of childQuotes.slice(0, 4)) {
           const docTitle = qual.documents.find((d) => d.id === cq.documentId)?.title ?? 'Dokumen';
-          lines.push(`  > "${cq.exactText}" — *(${docTitle})*`);
+          lines.push(`  > "${cq.exactText}" — *(${docTitle}${cq.pageNumber ? `, Hal. ${cq.pageNumber}` : ''})*`);
+          if (cq.comment) {
+            lines.push(`  *Keterangan:* ${cq.comment}`);
+          }
         }
       }
       lines.push('');
-    }
+    });
   }
 
   // Matrices (Code x Document Group + Code x Code Co-Occurrence)
   const co = computeCodeCoOccurrence(qual);
   const groupMatrix = computeCodeByGroupMatrix(qual);
+  if ((groupMatrix.groups.length > 0 && groupMatrix.rows.length > 0) || co.codes.length >= 2) {
+    lines.push(
+      isId
+        ? '### 4.4 Analisis Matriks Perbandingan Grup & Keterikatan Kode'
+        : '### 4.4 Group Comparison Matrix & Code Co-Occurrence Analysis'
+    );
+  }
   if (groupMatrix.groups.length > 0 && groupMatrix.rows.length > 0) {
+    lines.push(isId ? '#### Matriks Kode × Grup Dokumen' : '#### Code × Document Group Matrix');
     lines.push(
       isId
-        ? '## 5. Matriks Perbandingan Grup Dokumen & Keterikatan Kode'
-        : '## 5. Document Group Comparison & Code Matrix'
+        ? 'Matriks tabulasi silang berikut memperlihatkan variasi kemunculan kode antar-kelompok narasumber atau klasifikasi dokumen:'
+        : 'Cross-tabulation of code distributions across document groups:'
     );
-    lines.push(
-      isId
-        ? '### Matriks Kode × Grup Dokumen'
-        : '### Code × Document Group Matrix'
-    );
+    lines.push('');
     const hdr = [
       isId ? 'Kode' : 'Code',
       ...groupMatrix.groups.map((g) => g.name),
@@ -1641,19 +1717,17 @@ export function buildLocalResearchReportDraft(
   }
 
   if (co.codes.length >= 2) {
-    if (groupMatrix.groups.length === 0) {
-      lines.push(
-        isId
-          ? '## 5. Matriks Keterikatan Antar-Kode (Co-Occurrence)'
-          : '## 5. Code Co-Occurrence Matrix'
-      );
-    } else {
-      lines.push(
-        isId
-          ? '### Matriks Ko-okurensi Antar-Kode (Code × Code)'
-          : '### Code × Code Co-Occurrence Matrix'
-      );
-    }
+    lines.push(
+      isId
+        ? '#### Matriks Ko-okurensi Antar-Kode (Code × Code)'
+        : '#### Code × Code Co-Occurrence Matrix'
+    );
+    lines.push(
+      isId
+        ? 'Matriks ko-okurensi menunjukkan intensitas kemunculan bersama dua kode pada segmen kutipan yang sama (nilai dalam kurung siku `[n]` menandakan frekuensi total kode tunggal):'
+        : 'Co-occurrence matrix showing shared coding segments across themes:'
+    );
+    lines.push('');
     const maxCols = co.codes.slice(0, 8);
     lines.push(`| Kode | ${maxCols.map((c) => c.name).join(' | ')} |`);
     lines.push(`| --- | ${maxCols.map(() => '---').join(' | ')} |`);
@@ -1667,9 +1741,15 @@ export function buildLocalResearchReportDraft(
   if (qual.relations.length > 0) {
     lines.push(
       isId
-        ? '## 6. Model Konseptual & Logika Hubungan Antar-Tema (Network View)'
-        : '## 6. Conceptual Network Model & Causal Relations'
+        ? '### 4.5 Model Konseptual & Logika Hubungan Antar-Tema (Network View)'
+        : '### 4.5 Conceptual Network Model & Causal Relations'
     );
+    lines.push(
+      isId
+        ? `Peta relasi konseptual merangkum **${qual.relations.length} keterkaitan logis** yang menjelaskan bagaimana faktor pemicu, faktor pendukung, kendala, dan luaran saling berinteraksi:`
+        : `Conceptual network mapping summarizes **${qual.relations.length} analytical links**:`
+    );
+    lines.push('');
     lines.push(
       isId
         ? '| Kode Sumber | Jenis Hubungan | Kode Tujuan | Kekuatan | Alasan / Logika Analitik |'
@@ -1692,9 +1772,9 @@ export function buildLocalResearchReportDraft(
   }
 
   if (qual.memos.length > 0) {
-    lines.push(isId ? '## 7. Memo Analitik Peneliti' : '## 7. Analytic Memos');
+    lines.push(isId ? '### 4.6 Catatan Reflektif & Memo Analitik Peneliti' : '### 4.6 Analytic Researcher Memos');
     for (const m of qual.memos) {
-      lines.push(`### ${m.title}`);
+      lines.push(`#### ${m.title}`);
       lines.push(m.content);
       lines.push('');
     }
@@ -1703,11 +1783,11 @@ export function buildLocalResearchReportDraft(
   if (analyses.length > 0) {
     lines.push(
       isId
-        ? '## 8. Temuan Statistik Kuantitatif (Format APA)'
-        : '## 8. Quantitative Statistical Findings (APA Format)'
+        ? '### 4.7 Temuan Statistik Kuantitatif & Triangulasi (Format APA)'
+        : '### 4.7 Quantitative Statistical Findings (APA Format)'
     );
     for (const a of analyses) {
-      lines.push(`### ${a.title}`);
+      lines.push(`#### ${a.title}`);
       lines.push(isId ? a.interpretationId : a.interpretationEn);
       for (const tbl of a.tables) {
         lines.push('');
@@ -1722,53 +1802,105 @@ export function buildLocalResearchReportDraft(
     }
   }
 
-  lines.push(isId ? '## 9. Kesimpulan & Rekomendasi' : '## 9. Conclusion & Recommendations');
   lines.push(
     isId
-      ? `Berdasarkan triangulasi seluruh dokumen, distribusi word count, matriks keterikatan kode, serta peta logika hubungan konseptual, temuan utama berpusat pada ${qual.codes
-          .slice(0, 4)
-          .map((c) => c.name)
-          .join(', ') || 'tema yang diidentifikasi peneliti'}. Peneliti dapat menyempurnakan pembahasan dan implikasi kebijakan di bagian ini atau menggunakan Asisten Gemini AI untuk memperkaya narasi akademik.`
-      : `Based on cross-document triangulation, word counts, code matrices, and conceptual network relations, the main findings center on ${qual.codes
-          .slice(0, 4)
-          .map((c) => c.name)
-          .join(', ') || 'the identified themes'}.`
+      ? `### 4.8 Pembahasan Komprehensif${prodi ? ` Bidang ${prodi}` : ''} & Sintesis Temuan`
+      : '### 4.8 Comprehensive Discussion & Synthesis'
+  );
+  const topThemeNames = qual.codes.slice(0, 4).map((c) => c.name).join(', ') || 'tema temuan penelitian';
+  lines.push(
+    isId
+      ? `Secara keseluruhan pada tingkat **${degreeLabel}**${prodi ? ` dalam lingkup keilmuan **${prodi}**` : ''}, triangulasi antar-dokumen, sebaran leksikal word count, matriks keterikatan kode, serta jejaring relasi konseptual memperlihatkan bahwa dinamika permasalahan berpusat pada **${topThemeNames}**.${
+          aspects.length > 0
+            ? ` Penelaahan atas aspek **${aspects.join(', ')}** menegaskan perlunya strategi intervensi maupun penguatan konseptual yang memadukan temuan lapangan dengan kerangka teori ${prodi || 'terkait'}.`
+            : ''
+        } Peneliti dapat menyempurnakan pembahasan literatur pembanding (Bab II) pada sub-bab ini atau menggunakan fitur **Full Power AI Bab IV** untuk menghasilkan narasi akademik yang lebih kaya.`
+      : `Across documents, word frequency counts, matrices, and conceptual relations, main findings center on **${topThemeNames}**.`
   );
 
   return lines.join('\n');
+}
+
+function makeDocxTable(headers: string[], rows: string[][]): string {
+  const colCount = Math.max(1, headers.length);
+  const tblBorders = `<w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/></w:tblBorders>`;
+  const makeRow = (cells: string[], isHeader: boolean) => {
+    const tcs = Array.from({ length: colCount }, (_, i) => {
+      const txt = escapeXml(cells[i] ?? '');
+      const shd = isHeader ? '<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>' : '';
+      return `<w:tc><w:tcPr>${shd}<w:tcMar><w:top w:w="70" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${isHeader ? '<w:b/>' : ''}<w:sz w:val="19"/></w:rPr><w:t xml:space="preserve">${txt}</w:t></w:r></w:p></w:tc>`;
+    }).join('');
+    return `<w:tr>${tcs}</w:tr>`;
+  };
+  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>${tblBorders}</w:tblPr>${makeRow(headers, true)}${rows
+    .map((r) => makeRow(r, false))
+    .join('')}</w:tbl>`;
 }
 
 export async function exportResearchReportToDocxBytes(
   title: string,
   markdownContent: string
 ): Promise<Uint8Array> {
-  const paras: string[] = [];
+  const blocks: string[] = [];
   const rawLines = markdownContent.split('\n');
 
-  for (const raw of rawLines) {
-    const trimmed = raw.trim();
+  let i = 0;
+  while (i < rawLines.length) {
+    const trimmed = rawLines[i].trim();
     if (!trimmed) {
-      paras.push(makeDocxParagraph(''));
+      blocks.push(makeDocxParagraph(''));
+      i++;
       continue;
     }
+
+    // Parse Markdown table into real OOXML <w:tbl>
+    if (
+      trimmed.startsWith('|') &&
+      i + 1 < rawLines.length &&
+      rawLines[i + 1].trim().startsWith('|')
+    ) {
+      const headers = trimmed
+        .split('|')
+        .slice(1, -1)
+        .map((c) => c.replace(/\*\*/g, '').replace(/\*/g, '').trim());
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < rawLines.length && rawLines[i].trim().startsWith('|')) {
+        bodyRows.push(
+          rawLines[i]
+            .trim()
+            .split('|')
+            .slice(1, -1)
+            .map((c) => c.replace(/\*\*/g, '').replace(/\*/g, '').trim())
+        );
+        i++;
+      }
+      blocks.push(makeDocxTable(headers, bodyRows));
+      blocks.push(makeDocxParagraph(''));
+      continue;
+    }
+
     if (trimmed.startsWith('# ')) {
-      paras.push(makeDocxParagraph(trimmed.slice(2).replace(/\*\*/g, ''), true, 32));
+      blocks.push(makeDocxParagraph(trimmed.slice(2).replace(/\*\*/g, ''), true, 30));
     } else if (trimmed.startsWith('## ')) {
-      paras.push(makeDocxParagraph(trimmed.slice(3).replace(/\*\*/g, ''), true, 26));
+      blocks.push(makeDocxParagraph(trimmed.slice(3).replace(/\*\*/g, ''), true, 26));
     } else if (trimmed.startsWith('### ')) {
-      paras.push(makeDocxParagraph(trimmed.slice(4).replace(/\*\*/g, ''), true, 23));
+      blocks.push(makeDocxParagraph(trimmed.slice(4).replace(/\*\*/g, ''), true, 23));
+    } else if (trimmed.startsWith('#### ')) {
+      blocks.push(makeDocxParagraph(trimmed.slice(5).replace(/\*\*/g, ''), true, 21));
     } else if (trimmed.startsWith('> ')) {
-      paras.push(makeDocxParagraph(`"${trimmed.slice(2).replace(/\*/g, '')}"`, false, 20));
+      blocks.push(makeDocxParagraph(`"${trimmed.slice(2).replace(/\*\*/g, '').replace(/\*/g, '')}"`, false, 20));
     } else {
       const clean = trimmed.replace(/\*\*/g, '').replace(/\*/g, '');
-      paras.push(makeDocxParagraph(clean, false, 21));
+      blocks.push(makeDocxParagraph(clean, false, 21));
     }
+    i++;
   }
 
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    ${paras.join('\n    ')}
+    ${blocks.join('\n    ')}
     <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
   </w:body>
 </w:document>`;
@@ -1795,3 +1927,267 @@ export async function exportResearchReportToDocxBytes(
 
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
+
+// ============================================================================
+// TRANSCRIPT SPEAKER TURN DETECTION & AUTO-BLOCK CLASSIFICATION HELPERS
+// ============================================================================
+
+export interface DetectedSpeakerSummary {
+  name: string;
+  turnCount: number;
+  wordCount: number;
+}
+
+export interface SpeakerUtteranceSpan {
+  speakerName: string;
+  startOffset: number;
+  endOffset: number;
+  exactText: string;
+}
+
+const NON_SPEAKER_LABELS = new Set([
+  'http',
+  'https',
+  'mailto',
+  'tel',
+  'catatan',
+  'note',
+  'notes',
+  'keterangan',
+  'tanggal',
+  'date',
+  'waktu',
+  'time',
+  'lokasi',
+  'tempat',
+  'location',
+  'judul',
+  'title',
+  'halaman',
+  'page',
+  'hal',
+  'bab',
+  'section',
+]);
+
+function extractLineSpeakerLabel(
+  line: string
+): { label: string; bodyStartInLine: number } | null {
+  if (!line || !line.trim()) return null;
+
+  // Match "[Name]: utterance" or "Name: utterance"
+  const colonMatch = line.match(
+    /^\s*(?:\[([^\]]{1,48})\]|([A-Za-z\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F\s().\/_'-]{0,46}))\s*:\s*(.*)$/
+  );
+  if (colonMatch) {
+    const rawLabel = (colonMatch[1] ?? colonMatch[2] ?? '').trim();
+    const isBracketed = Boolean(colonMatch[1]);
+    const wordCount = rawLabel.split(/\s+/).filter(Boolean).length;
+    if (
+      rawLabel.length >= 1 &&
+      (isBracketed || (wordCount <= 6 && !/^\d+$/.test(rawLabel))) &&
+      !NON_SPEAKER_LABELS.has(rawLabel.toLowerCase())
+    ) {
+      const colonIdx = line.indexOf(':');
+      let bodyIdx = colonIdx + 1;
+      while (bodyIdx < line.length && (line[bodyIdx] === ' ' || line[bodyIdx] === '\t')) {
+        bodyIdx++;
+      }
+      return { label: rawLabel, bodyStartInLine: bodyIdx };
+    }
+  }
+
+  // Match "Name - utterance" / "Name — utterance" (not markdown bullet lines)
+  const dashMatch = line.match(
+    /^\s*([A-Za-z\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F\s().\/_'-]{1,40}?)\s+[-–—]\s+(.+)$/
+  );
+  if (dashMatch) {
+    const rawLabel = dashMatch[1].trim();
+    const wordCount = rawLabel.split(/\s+/).filter(Boolean).length;
+    if (
+      rawLabel.length >= 2 &&
+      wordCount <= 5 &&
+      !NON_SPEAKER_LABELS.has(rawLabel.toLowerCase())
+    ) {
+      const sepMatch = line.slice(rawLabel.length).match(/\s+[-–—]\s+/);
+      const bodyIdx = sepMatch && sepMatch.index !== undefined
+        ? rawLabel.length + sepMatch.index + sepMatch[0].length
+        : line.indexOf(dashMatch[2]);
+      return { label: rawLabel, bodyStartInLine: Math.max(0, bodyIdx) };
+    }
+  }
+
+  return null;
+}
+
+function splitLinesWithOffsets(content: string): { text: string; start: number; end: number }[] {
+  const lines: { text: string; start: number; end: number }[] = [];
+  let cursor = 0;
+  while (cursor <= content.length) {
+    const nlIdx = content.indexOf('\n', cursor);
+    if (nlIdx === -1) {
+      lines.push({
+        text: content.slice(cursor),
+        start: cursor,
+        end: content.length,
+      });
+      break;
+    }
+    const lineEnd = nlIdx > cursor && content[nlIdx - 1] === '\r' ? nlIdx - 1 : nlIdx;
+    lines.push({
+      text: content.slice(cursor, lineEnd),
+      start: cursor,
+      end: lineEnd,
+    });
+    cursor = nlIdx + 1;
+  }
+  return lines;
+}
+
+export function detectSpeakersInTranscript(content: string): DetectedSpeakerSummary[] {
+  if (!content.trim()) return [];
+  const lines = splitLinesWithOffsets(content);
+  const map = new Map<
+    string,
+    { displayName: string; turnCount: number; wordCount: number }
+  >();
+  let activeKey: string | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.text.trim();
+    if (!trimmed) continue;
+
+    const detected = extractLineSpeakerLabel(line.text);
+    if (detected) {
+      const key = detected.label.toLowerCase();
+      activeKey = key;
+      const bodyText = line.text.slice(detected.bodyStartInLine).trim();
+      const wc = bodyText ? bodyText.split(/\s+/).filter(Boolean).length : 0;
+      const existing = map.get(key);
+      if (existing) {
+        existing.turnCount += 1;
+        existing.wordCount += wc;
+      } else {
+        map.set(key, {
+          displayName: detected.label,
+          turnCount: 1,
+          wordCount: wc,
+        });
+      }
+    } else if (activeKey) {
+      const existing = map.get(activeKey);
+      if (existing) {
+        existing.wordCount += trimmed.split(/\s+/).filter(Boolean).length;
+      }
+    }
+  }
+
+  return Array.from(map.values())
+    .map((entry) => ({
+      name: entry.displayName,
+      turnCount: entry.turnCount,
+      wordCount: entry.wordCount,
+    }))
+    .sort((a, b) => b.turnCount - a.turnCount || b.wordCount - a.wordCount);
+}
+
+export function findSpeakerUtteranceSpans(
+  content: string,
+  speakerName: string,
+  options?: { includeSpeakerPrefix?: boolean }
+): SpeakerUtteranceSpan[] {
+  const query = speakerName.trim().toLowerCase();
+  if (!content || !query) return [];
+  const includePrefix = options?.includeSpeakerPrefix ?? true;
+
+  const lines = splitLinesWithOffsets(content);
+  const spans: SpeakerUtteranceSpan[] = [];
+
+  const matchExplicitTargetPrefix = (
+    line: string
+  ): { matchedLabel: string; bodyStartInLine: number } | null => {
+    const detected = extractLineSpeakerLabel(line);
+    if (detected && detected.label.toLowerCase() === query) {
+      return {
+        matchedLabel: detected.label,
+        bodyStartInLine: detected.bodyStartInLine,
+      };
+    }
+
+    // Fallback: direct prefix match even if label has > 6 words or punctuation
+    const trimmedStart = line.search(/\S/);
+    if (trimmedStart === -1) return null;
+    const rest = line.slice(trimmedStart);
+    const bracketPrefix = `[${query}]`;
+    const lowerRest = rest.toLowerCase();
+    if (lowerRest.startsWith(bracketPrefix)) {
+      const after = rest.slice(bracketPrefix.length);
+      const sep = after.match(/^\s*(?::|[-–—])?\s*/);
+      const sepLen = sep ? sep[0].length : 0;
+      return {
+        matchedLabel: rest.slice(1, bracketPrefix.length - 1),
+        bodyStartInLine: trimmedStart + bracketPrefix.length + sepLen,
+      };
+    }
+    if (lowerRest.startsWith(query)) {
+      const after = rest.slice(query.length);
+      const sep = after.match(/^\s*(?::|\s+[-–—]\s+)\s*/);
+      if (sep) {
+        return {
+          matchedLabel: rest.slice(0, query.length),
+          bodyStartInLine: trimmedStart + query.length + sep[0].length,
+        };
+      }
+    }
+    return null;
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const targetHit = matchExplicitTargetPrefix(line.text);
+    if (!targetHit) {
+      i++;
+      continue;
+    }
+
+    const leadWs = line.text.search(/\S/);
+    const spanStart = includePrefix
+      ? line.start + Math.max(0, leadWs)
+      : line.start + targetHit.bodyStartInLine;
+
+    let lastNonEmptyLineIdx = i;
+    let j = i + 1;
+    while (j < lines.length) {
+      const nextLine = lines[j];
+      const nextTrimmed = nextLine.text.trim();
+      if (nextTrimmed) {
+        if (matchExplicitTargetPrefix(nextLine.text) || extractLineSpeakerLabel(nextLine.text)) {
+          break;
+        }
+        lastNonEmptyLineIdx = j;
+      }
+      j++;
+    }
+
+    const lastLine = lines[lastNonEmptyLineIdx];
+    const trailingSpaces = lastLine.text.length - lastLine.text.trimEnd().length;
+    const spanEnd = Math.max(spanStart, lastLine.end - trailingSpaces);
+
+    if (spanEnd > spanStart) {
+      const exactText = content.slice(spanStart, spanEnd);
+      if (exactText.trim().length > 0) {
+        spans.push({
+          speakerName: targetHit.matchedLabel,
+          startOffset: spanStart,
+          endOffset: spanEnd,
+          exactText,
+        });
+      }
+    }
+    i = j;
+  }
+
+  return spans;
+}
+

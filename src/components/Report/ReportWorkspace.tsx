@@ -15,10 +15,19 @@ import {
   Network,
   Hash,
   Table2,
+  Sparkles,
+  GraduationCap,
+  Plus,
+  X,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   Language,
   NadProject,
+  QualCode,
+  QualCodeRelation,
+  QualitativeWorkspaceData,
+  QualQuotation,
   QualRelationType,
   ReportDocument,
   WorkspaceModule,
@@ -32,15 +41,96 @@ import {
   computeCodeFrequencies,
   computeWordStats,
   exportResearchReportToDocxBytes,
+  inferLocalCodeRelations,
 } from '../../utils/qualitativeUtils';
 import { triggerBlobDownload } from '../../utils/fileSystem';
 import { invokeQualitativeGemini } from '../../utils/geminiClient';
+import { splitTranscriptIntoChunks } from '../../utils/geminiQualitativeSpec';
 
 interface Props {
   lang: Language;
   project: NadProject;
   onUpdateReports: (reports: ReportDocument[]) => void;
+  onUpdateQualitative?: (next: QualitativeWorkspaceData) => void;
   onNavigateModule: (m: WorkspaceModule) => void;
+}
+
+const REPORT_CODE_PALETTE = [
+  '#0F766E',
+  '#D97706',
+  '#2563EB',
+  '#DC2626',
+  '#7C3AED',
+  '#059669',
+  '#DB2777',
+  '#0284C7',
+];
+
+function normalizeReportAiRelType(raw: string | undefined): QualRelationType {
+  const norm = (raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (norm === 'causes' || norm === 'menyebabkan' || norm === 'berdampak_pada') return 'causes';
+  if (norm === 'influences' || norm === 'mempengaruhi' || norm === 'berpengaruh_pada') return 'influences';
+  if (norm === 'mitigates' || norm === 'meringankan' || norm === 'mengurangi') return 'mitigates';
+  if (norm === 'supports' || norm === 'mendukung' || norm === 'memperkuat') return 'supports';
+  if (norm === 'contradicts' || norm === 'bertentangan' || norm === 'menghambat') return 'contradicts';
+  if (norm === 'is_part_of' || norm === 'bagian_dari') return 'is_part_of';
+  return 'associated_with';
+}
+
+function matchReportCodeEntry(codeName: string, codes: QualCode[]): QualCode | undefined {
+  const raw = codeName.trim().replace(/^#/, '').toLowerCase();
+  if (!raw) return undefined;
+  const exact = codes.find((c) => c.name.trim().toLowerCase() === raw);
+  if (exact) return exact;
+  const norm = (s: string) =>
+    s
+      .trim()
+      .replace(/^#/, '')
+      .replace(/[^a-zA-Z0-9\u00C0-\u024F]+/g, ' ')
+      .trim()
+      .toLowerCase();
+  const n = norm(codeName);
+  if (!n) return undefined;
+  const nm = codes.find((c) => norm(c.name) === n);
+  if (nm) return nm;
+  if (n.length >= 4) {
+    const sub = codes.find((c) => {
+      const cn = norm(c.name);
+      return cn.length >= 4 && (cn.includes(n) || n.includes(cn));
+    });
+    if (sub) return sub;
+  }
+  return undefined;
+}
+
+function findReportQuoteSpan(
+  content: string,
+  quote: string
+): { startOffset: number; endOffset: number; resolvedText: string } {
+  const trimmed = quote.trim();
+  if (!trimmed) return { startOffset: 0, endOffset: 0, resolvedText: quote };
+  const exactIdx = content.indexOf(trimmed);
+  if (exactIdx !== -1) {
+    return { startOffset: exactIdx, endOffset: exactIdx + trimmed.length, resolvedText: trimmed };
+  }
+  const lowerIdx = content.toLowerCase().indexOf(trimmed.toLowerCase());
+  if (lowerIdx !== -1) {
+    return {
+      startOffset: lowerIdx,
+      endOffset: lowerIdx + trimmed.length,
+      resolvedText: content.slice(lowerIdx, lowerIdx + trimmed.length),
+    };
+  }
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length >= 2 && words.length <= 120) {
+    const escaped = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const regex = new RegExp(escaped.join('\\s+'), 'i');
+    const m = regex.exec(content);
+    if (m && m.index !== undefined) {
+      return { startOffset: m.index, endOffset: m.index + m[0].length, resolvedText: m[0] };
+    }
+  }
+  return { startOffset: 0, endOffset: Math.min(content.length, trimmed.length), resolvedText: trimmed };
 }
 
 type ReportViewMode = 'split' | 'edit' | 'preview';
@@ -156,6 +246,15 @@ function renderAcademicMarkdown(markdown: string): React.ReactNode[] {
           {line.slice(3)}
         </h2>
       );
+    } else if (line.startsWith('#### ')) {
+      nodes.push(
+        <h4
+          key={`h4_${i}`}
+          className="font-display text-[13px] font-bold text-[#0F766E] dark:text-teal-300 mt-3.5 mb-1"
+        >
+          {line.slice(5)}
+        </h4>
+      );
     } else if (line.startsWith('### ')) {
       nodes.push(
         <h3
@@ -197,16 +296,31 @@ export const ReportWorkspace: React.FC<Props> = ({
   lang,
   project,
   onUpdateReports,
+  onUpdateQualitative,
   onNavigateModule,
 }) => {
   const existingReport = project.reports?.[0];
+  const [degreeLevel, setDegreeLevel] = useState<'skripsi' | 'tesis' | 'disertasi'>('skripsi');
+  const [studyProgram, setStudyProgram] = useState<string>('');
+  const [researchAspects, setResearchAspects] = useState<string[]>([]);
+  const [aspectInput, setAspectInput] = useState<string>('');
+  const [showAcademicConfig, setShowAcademicConfig] = useState(true);
+
   const [draftText, setDraftText] = useState<string>(
-    () => existingReport?.contentMarkdown ?? buildLocalResearchReportDraft(project, lang)
+    () =>
+      existingReport?.contentMarkdown ??
+      buildLocalResearchReportDraft(project, lang, {
+        degreeLevel: 'skripsi',
+        studyProgram: '',
+        researchAspects: [],
+      })
   );
   const [viewMode, setViewMode] = useState<ReportViewMode>('split');
   const [showVisualAppendix, setShowVisualAppendix] = useState(true);
   const [copied, setCopied] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiProgressPct, setAiProgressPct] = useState(0);
+  const [aiProgressStage, setAiProgressStage] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [showKeyBox, setShowKeyBox] = useState(false);
   const [userGeminiKey, setUserGeminiKey] = useState<string>(() => {
@@ -227,6 +341,15 @@ export const ReportWorkspace: React.FC<Props> = ({
     }
   };
 
+  const handleAddAspect = () => {
+    const clean = aspectInput.trim();
+    if (!clean) return;
+    if (!researchAspects.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+      setResearchAspects((prev) => [...prev, clean]);
+    }
+    setAspectInput('');
+  };
+
   const persistDraft = (nextText: string, generatedBy: 'local_template' | 'gemini_ai') => {
     setDraftText(nextText);
     const updated: ReportDocument = {
@@ -240,85 +363,115 @@ export const ReportWorkspace: React.FC<Props> = ({
   };
 
   const handleRebuildLocal = () => {
-    const generated = buildLocalResearchReportDraft(project, lang);
+    const generated = buildLocalResearchReportDraft(project, lang, {
+      degreeLevel,
+      studyProgram,
+      researchAspects,
+    });
     persistDraft(generated, 'local_template');
+  };
+
+  const buildReportAiInputs = (qual: QualitativeWorkspaceData) => {
+    const documentsSummary = qual.documents
+      .map((d) => {
+        const qs = qual.quotations.filter((q) => q.documentId === d.id);
+        const snippet = d.content.slice(0, 700).replace(/\s+/g, ' ');
+        return `- Dokumen "${d.title}" (${d.sourceType}, ${qs.length} kutipan terkode). Ringkasan isi: ${snippet}`;
+      })
+      .join('\n');
+
+    const quotationsSummary = qual.quotations
+      .map((q) => {
+        const docTitle = qual.documents.find((d) => d.id === q.documentId)?.title ?? 'Dokumen';
+        const codeNames = q.codeIds
+          .map((cid) => qual.codes.find((c) => c.id === cid)?.name ?? cid)
+          .join(', ');
+        return `[${docTitle} | Kode: ${codeNames}] "${q.exactText}"${q.comment ? ` (Catatan: ${q.comment})` : ''}`;
+      })
+      .join('\n');
+
+    const relationsSummary = qual.relations
+      .map((r) => {
+        const s = qual.codes.find((c) => c.id === r.sourceCodeId)?.name ?? r.sourceCodeId;
+        const t = qual.codes.find((c) => c.id === r.targetCodeId)?.name ?? r.targetCodeId;
+        const relLabel = REPORT_RELATION_META[r.relation]?.id ?? r.relation;
+        const strengthNote = r.strength ? `, kekuatan: ${r.strength}` : '';
+        return `${s} --[${relLabel}${strengthNote}]--> ${t}${r.reason ? ` | Alasan: ${r.reason}` : ''}`;
+      })
+      .join('\n');
+
+    const wordStatsForAi = computeWordStats(qual, 15);
+    const wordCountSummary =
+      wordStatsForAi.items.length > 0
+        ? `Total kata bermakna: ${wordStatsForAi.totalTokens} (${wordStatsForAi.uniqueTokens} kosakata unik). Top 15 kata: ${wordStatsForAi.items
+            .map((w) => `${w.word} (${w.count}x, ${w.percentage.toFixed(1)}%)`)
+            .join(', ')}`
+        : '';
+
+    const documentGroupsSummary = (qual.documentGroups ?? [])
+      .map((g) => {
+        const docNames = g.documentIds
+          .map((id) => qual.documents.find((d) => d.id === id)?.title ?? id)
+          .join(', ');
+        return `- Grup "${g.name}" (${g.documentIds.length} dokumen): ${docNames || '-'}`;
+      })
+      .join('\n');
+
+    const matrixSummary = buildCodeStatsSummaryForAi(qual);
+    const memosSummary = qual.memos.map((m) => `### ${m.title}\n${m.content}`).join('\n\n');
+    const quantAnalysesSummary = (project.analyses ?? [])
+      .map((a) => `${a.title}: ${a.interpretationId}`)
+      .join('\n');
+
+    return {
+      documentsSummary,
+      documentGroupsSummary,
+      wordCountSummary,
+      matrixSummary,
+      quotationsSummary,
+      relationsSummary,
+      memosSummary,
+      quantAnalysesSummary,
+    };
   };
 
   const handleGenerateWithGemini = async () => {
     setAiError(null);
     setAiLoading(true);
+    setAiProgressPct(18);
+    setAiProgressStage(
+      lang === 'id'
+        ? `Menyiapkan ringkasan korpus, matriks & statistik${studyProgram.trim() ? ` untuk Prodi ${studyProgram.trim()}` : ''}...`
+        : 'Preparing corpus, matrices & stats summary...'
+    );
     try {
       const qual = project.qualitative;
-      const documentsSummary = qual.documents
-        .map((d) => {
-          const qs = qual.quotations.filter((q) => q.documentId === d.id);
-          const snippet = d.content.slice(0, 700).replace(/\s+/g, ' ');
-          return `- Dokumen "${d.title}" (${d.sourceType}, ${qs.length} kutipan terkode). Ringkasan isi: ${snippet}`;
-        })
-        .join('\n');
+      const summaryInputs = buildReportAiInputs(qual);
 
-      const quotationsSummary = qual.quotations
-        .map((q) => {
-          const docTitle = qual.documents.find((d) => d.id === q.documentId)?.title ?? 'Dokumen';
-          const codeNames = q.codeIds
-            .map((cid) => qual.codes.find((c) => c.id === cid)?.name ?? cid)
-            .join(', ');
-          return `[${docTitle} | Kode: ${codeNames}] "${q.exactText}"${q.comment ? ` (Catatan: ${q.comment})` : ''}`;
-        })
-        .join('\n');
-
-      const relationsSummary = qual.relations
-        .map((r) => {
-          const s = qual.codes.find((c) => c.id === r.sourceCodeId)?.name ?? r.sourceCodeId;
-          const t = qual.codes.find((c) => c.id === r.targetCodeId)?.name ?? r.targetCodeId;
-          const relLabel = REPORT_RELATION_META[r.relation]?.id ?? r.relation;
-          const strengthNote = r.strength ? `, kekuatan: ${r.strength}` : '';
-          return `${s} --[${relLabel}${strengthNote}]--> ${t}${r.reason ? ` | Alasan: ${r.reason}` : ''}`;
-        })
-        .join('\n');
-
-      const wordStatsForAi = computeWordStats(qual, 15);
-      const wordCountSummary =
-        wordStatsForAi.items.length > 0
-          ? `Total kata bermakna: ${wordStatsForAi.totalTokens} (${wordStatsForAi.uniqueTokens} kosakata unik). Top 15 kata: ${wordStatsForAi.items
-              .map((w) => `${w.word} (${w.count}x, ${w.percentage.toFixed(1)}%)`)
-              .join(', ')}`
-          : '';
-
-      const documentGroupsSummary = (qual.documentGroups ?? [])
-        .map((g) => {
-          const docNames = g.documentIds
-            .map((id) => qual.documents.find((d) => d.id === id)?.title ?? id)
-            .join(', ');
-          return `- Grup "${g.name}" (${g.documentIds.length} dokumen): ${docNames || '-'}`;
-        })
-        .join('\n');
-
-      const matrixSummary = buildCodeStatsSummaryForAi(qual);
-
-      const memosSummary = qual.memos.map((m) => `### ${m.title}\n${m.content}`).join('\n\n');
-      const quantAnalysesSummary = (project.analyses ?? [])
-        .map((a) => `${a.title}: ${a.interpretationId}`)
-        .join('\n');
+      setAiProgressPct(52);
+      setAiProgressStage(
+        lang === 'id'
+          ? `Menulis naskah BAB IV (${degreeLevel.toUpperCase()}) dengan Gemini AI...`
+          : `Writing CHAPTER IV (${degreeLevel}) with Gemini AI...`
+      );
 
       const data = (await invokeQualitativeGemini(
         {
           action: 'write_full_report',
           studyTitle: project.manifest.name,
           researchFocus: project.manifest.description,
+          studyProgram: studyProgram.trim() || undefined,
+          researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+          degreeLevel,
           existingCodes: qual.codes.map((c) => (c.definition ? `${c.name} (${c.definition})` : c.name)),
-          documentsSummary,
-          documentGroupsSummary,
-          wordCountSummary,
-          matrixSummary,
-          quotationsSummary,
-          relationsSummary,
-          memosSummary,
-          quantAnalysesSummary,
+          ...summaryInputs,
         },
         userGeminiKey
       )) as { reportMarkdown?: string };
+
       if (data.reportMarkdown) {
+        setAiProgressPct(100);
+        setAiProgressStage(lang === 'id' ? 'Naskah BAB IV selesai disusun!' : 'Chapter IV draft completed!');
         persistDraft(data.reportMarkdown, 'gemini_ai');
       }
     } catch (err) {
@@ -326,7 +479,283 @@ export const ReportWorkspace: React.FC<Props> = ({
       if (/api key/i.test(msg)) setShowKeyBox(true);
       setAiError(msg);
     } finally {
-      setAiLoading(false);
+      setTimeout(() => {
+        setAiLoading(false);
+        setAiProgressPct(0);
+        setAiProgressStage(null);
+      }, 400);
+    }
+  };
+
+  // Full Power AI: End-to-End 4-Stage Pipeline tailored to Prodi, Jenjang & Aspek Penelitian
+  const handleFullPowerAiBab4 = async () => {
+    setAiError(null);
+    setAiLoading(true);
+    setAiProgressPct(8);
+    setAiProgressStage(
+      lang === 'id'
+        ? 'Tahap 1/4: Menyusun Codebook & kerangka aspek sesuai Program Studi...'
+        : 'Stage 1/4: Designing Codebook & aspect framework...'
+    );
+
+    let workingQual: QualitativeWorkspaceData = {
+      ...project.qualitative,
+      codes: [...project.qualitative.codes],
+      quotations: [...project.qualitative.quotations],
+      relations: [...project.qualitative.relations],
+      nodePositions: { ...(project.qualitative.nodePositions ?? {}) },
+    };
+
+    try {
+      // Stage 1: Generate Codebook if empty
+      if (workingQual.codes.length === 0) {
+        const docOverview = workingQual.documents
+          .slice(0, 4)
+          .map((d) => `${d.title}: ${d.content.slice(0, 350).replace(/\s+/g, ' ')}`)
+          .join('\n');
+        const cbData = (await invokeQualitativeGemini(
+          {
+            action: 'generate_codebook',
+            studyTitle: project.manifest.name,
+            researchFocus: `${project.manifest.description}\n${docOverview}`.trim(),
+            studyProgram: studyProgram.trim() || undefined,
+            researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+            degreeLevel,
+          },
+          userGeminiKey
+        )) as {
+          groups?: {
+            groupName: string;
+            color?: string;
+            definition?: string;
+            codes?: { name: string; definition?: string }[];
+          }[];
+        };
+
+        const groups = cbData.groups ?? [];
+        groups.forEach((grp, gIdx) => {
+          const grpColor =
+            grp.color && /^#[0-9a-fA-F]{6}$/.test(grp.color)
+              ? grp.color
+              : REPORT_CODE_PALETTE[gIdx % REPORT_CODE_PALETTE.length];
+          const parent: QualCode = {
+            id: `code_fp_${Date.now()}_${gIdx}`,
+            name: grp.groupName,
+            color: grpColor,
+            parentId: null,
+            definition: grp.definition,
+          };
+          workingQual.codes.push(parent);
+          for (const ch of grp.codes ?? []) {
+            if (!workingQual.codes.some((c) => c.name.toLowerCase() === ch.name.toLowerCase())) {
+              workingQual.codes.push({
+                id: `code_fpc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                name: ch.name,
+                color: grpColor,
+                parentId: parent.id,
+                definition: ch.definition,
+              });
+            }
+          }
+        });
+      }
+
+      // Stage 2: Chunk-read & Auto-code documents against Codebook if quotations are sparse
+      if (workingQual.documents.length > 0 && workingQual.quotations.length < 3 && workingQual.codes.length > 0) {
+        const codebookDetails = workingQual.codes.map((c) => ({
+          name: c.name,
+          parentName: c.parentId
+            ? workingQual.codes.find((p) => p.id === c.parentId)?.name
+            : undefined,
+          definition: c.definition ?? '',
+        }));
+        const codeNames = workingQual.codes.map((c) => c.name);
+        const seenQuoteKeys = new Set<string>(
+          workingQual.quotations.map((q) => `${q.documentId}::${q.exactText.trim().toLowerCase()}`)
+        );
+
+        for (let dIdx = 0; dIdx < workingQual.documents.length; dIdx++) {
+          const doc = workingQual.documents[dIdx];
+          const chunks = splitTranscriptIntoChunks(doc.content, 7500, 450);
+          for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+            const frac = (dIdx + (cIdx + 0.5) / Math.max(1, chunks.length)) / workingQual.documents.length;
+            setAiProgressPct(Math.round(28 + frac * 38));
+            setAiProgressStage(
+              lang === 'id'
+                ? `Tahap 2/4: Membaca & mengkode Dokumen ${dIdx + 1}/${workingQual.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
+                : `Stage 2/4: Reading & coding Document ${dIdx + 1}/${workingQual.documents.length}...`
+            );
+
+            const sugData = (await invokeQualitativeGemini(
+              {
+                action: 'code_by_codebook',
+                transcriptText: chunks[cIdx],
+                documentTitle: doc.title,
+                chunkIndex: cIdx,
+                totalChunks: chunks.length,
+                existingCodes: codeNames,
+                codebookDetails,
+              },
+              userGeminiKey
+            )) as {
+              suggestions?: {
+                codeName?: string;
+                exactQuote?: string;
+                rationale?: string;
+              }[];
+            };
+
+            for (const s of sugData.suggestions ?? []) {
+              if (!s.exactQuote?.trim()) continue;
+              const matched = matchReportCodeEntry(s.codeName ?? '', workingQual.codes);
+              if (!matched) continue;
+              const span = findReportQuoteSpan(doc.content, s.exactQuote);
+              if (!span.resolvedText.trim()) continue;
+              const qKey = `${doc.id}::${span.resolvedText.trim().toLowerCase()}`;
+              if (seenQuoteKeys.has(qKey)) continue;
+              seenQuoteKeys.add(qKey);
+
+              const newQuote: QualQuotation = {
+                id: `q_fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                documentId: doc.id,
+                startOffset: span.startOffset,
+                endOffset: span.endOffset,
+                exactText: span.resolvedText,
+                codeIds: [matched.id],
+                comment: s.rationale?.trim() || undefined,
+                createdAt: new Date().toISOString(),
+              };
+              workingQual.quotations.push(newQuote);
+            }
+          }
+        }
+      }
+
+      // Stage 3: Build conceptual Network relations & layout if needed
+      if (workingQual.codes.length >= 2 && workingQual.relations.length === 0) {
+        setAiProgressPct(70);
+        setAiProgressStage(
+          lang === 'id'
+            ? 'Tahap 3/4: Menyusun relasi kausal & peta konsep antar-kode...'
+            : 'Stage 3/4: Building conceptual network relations...'
+        );
+        try {
+          const quoteSamples = workingQual.quotations
+            .slice(0, 25)
+            .map((q) => {
+              const names = q.codeIds
+                .map((cid) => workingQual.codes.find((c) => c.id === cid)?.name ?? cid)
+                .join(', ');
+              return `[${names}] "${q.exactText.slice(0, 140)}"`;
+            })
+            .join('\n');
+          const netData = (await invokeQualitativeGemini(
+            {
+              action: 'build_network',
+              studyTitle: project.manifest.name,
+              researchFocus: project.manifest.description,
+              studyProgram: studyProgram.trim() || undefined,
+              researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+              codebookDetails: workingQual.codes.map((c) => ({
+                name: c.name,
+                parentName: c.parentId
+                  ? workingQual.codes.find((p) => p.id === c.parentId)?.name
+                  : undefined,
+                definition: c.definition ?? '',
+              })),
+              quotationsSummary: quoteSamples,
+            },
+            userGeminiKey
+          )) as {
+            relations?: {
+              sourceCodeName: string;
+              targetCodeName: string;
+              relation: string;
+              strength?: string;
+              rationale?: string;
+            }[];
+          };
+          const addedRels: QualCodeRelation[] = [...workingQual.relations];
+          for (const r of netData.relations ?? []) {
+            const src = matchReportCodeEntry(r.sourceCodeName ?? '', workingQual.codes);
+            const tgt = matchReportCodeEntry(r.targetCodeName ?? '', workingQual.codes);
+            if (!src || !tgt || src.id === tgt.id) continue;
+            const relT = normalizeReportAiRelType(r.relation);
+            if (
+              !addedRels.some(
+                (ex) => ex.sourceCodeId === src.id && ex.targetCodeId === tgt.id && ex.relation === relT
+              )
+            ) {
+              addedRels.push({
+                id: `rel_fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                sourceCodeId: src.id,
+                targetCodeId: tgt.id,
+                relation: relT,
+                reason: r.rationale?.trim() || undefined,
+                strength: r.strength === 'high' || r.strength === 'low' ? r.strength : 'medium',
+              });
+            }
+          }
+          workingQual.relations = addedRels;
+        } catch {
+          // Graceful fallback to local logic inference if AI network call hiccups
+        }
+
+        const localFallback = inferLocalCodeRelations(workingQual);
+        workingQual.relations = localFallback.relations;
+        workingQual.nodePositions = computeAutoNetworkLayout(workingQual.codes, workingQual.relations, {
+          width: 1280,
+          height: 820,
+          paddingX: 120,
+          paddingY: 70,
+        });
+      }
+
+      // Persist generated Codebook, Quotations & Network back to project
+      onUpdateQualitative?.(workingQual);
+
+      // Stage 4: Write full Academic BAB IV Manuscript tailored to Prodi & Aspek
+      setAiProgressPct(85);
+      setAiProgressStage(
+        lang === 'id'
+          ? `Tahap 4/4: Menulis Naskah Lengkap BAB IV (${degreeLevel.toUpperCase()})${studyProgram.trim() ? ` Prodi ${studyProgram.trim()}` : ''}...`
+          : 'Stage 4/4: Writing full CHAPTER IV manuscript...'
+      );
+
+      const summaryInputs = buildReportAiInputs(workingQual);
+      const reportData = (await invokeQualitativeGemini(
+        {
+          action: 'write_full_report',
+          studyTitle: project.manifest.name,
+          researchFocus: project.manifest.description,
+          studyProgram: studyProgram.trim() || undefined,
+          researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+          degreeLevel,
+          existingCodes: workingQual.codes.map((c) => (c.definition ? `${c.name} (${c.definition})` : c.name)),
+          ...summaryInputs,
+        },
+        userGeminiKey
+      )) as { reportMarkdown?: string };
+
+      if (reportData.reportMarkdown) {
+        setAiProgressPct(100);
+        setAiProgressStage(
+          lang === 'id'
+            ? 'Full Power AI selesai: Codebook, Koding, Network & Naskah BAB IV siap!'
+            : 'Full Power AI completed!'
+        );
+        persistDraft(reportData.reportMarkdown, 'gemini_ai');
+      }
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (/api key/i.test(msg)) setShowKeyBox(true);
+      setAiError(msg);
+    } finally {
+      setTimeout(() => {
+        setAiLoading(false);
+        setAiProgressPct(0);
+        setAiProgressStage(null);
+      }, 450);
     }
   };
 
@@ -338,10 +767,37 @@ export const ReportWorkspace: React.FC<Props> = ({
     const codeFreqs = computeCodeFrequencies(qual);
     const coOccurrence = computeCodeCoOccurrence(qual);
     const groupMatrix = computeCodeByGroupMatrix(qual);
-    const fallbackPositions = computeAutoNetworkLayout(qual.codes);
+    const fallbackPositions = computeAutoNetworkLayout(qual.codes, qual.relations, {
+      width: 1280,
+      height: 820,
+      paddingX: 120,
+      paddingY: 70,
+    });
     const nodePositions: Record<string, { x: number; y: number }> = {};
     for (const c of qual.codes) {
-      nodePositions[c.id] = qual.nodePositions?.[c.id] ?? fallbackPositions[c.id] ?? { x: 320, y: 190 };
+      nodePositions[c.id] =
+        qual.nodePositions?.[c.id] ?? fallbackPositions[c.id] ?? { x: 640, y: 410 };
+    }
+    const pts = Object.values(nodePositions);
+    let networkViewBox = '0 0 1280 820';
+    if (pts.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const pt of pts) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      const padX = 145;
+      const padY = 95;
+      const vbX = Math.floor(minX - padX);
+      const vbY = Math.floor(minY - padY);
+      const vbW = Math.max(640, Math.ceil(maxX - minX + padX * 2));
+      const vbH = Math.max(380, Math.ceil(maxY - minY + padY * 2));
+      networkViewBox = `${vbX} ${vbY} ${vbW} ${vbH}`;
     }
     const maxWordCount = Math.max(1, wordStats.items[0]?.count ?? 1);
     const maxCodeCount = Math.max(1, codeFreqs[0]?.count ?? 1);
@@ -366,6 +822,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       coOccurrence,
       groupMatrix,
       nodePositions,
+      networkViewBox,
       maxWordCount,
       maxCodeCount,
       maxCoOffDiag,
@@ -415,38 +872,68 @@ export const ReportWorkspace: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            data-testid="btn-rebuild-local-bab4"
             onClick={handleRebuildLocal}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59]"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap"
           >
-            <Wand2 className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Susun Laporan dari Data' : 'Compile Local Draft'}</span>
+            <Wand2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{lang === 'id' ? 'Susun Bab IV dari Data' : 'Compile Chapter IV'}</span>
           </button>
 
           <button
             type="button"
             disabled={aiLoading}
             onClick={handleGenerateWithGemini}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 disabled:opacity-50 whitespace-nowrap"
           >
-            <FileText className="w-3.5 h-3.5" />
+            <FileText className="w-3.5 h-3.5 shrink-0" />
             <span>
               {aiLoading
                 ? lang === 'id'
-                  ? 'Menulis Naskah AI...'
-                  : 'Writing with AI...'
+                  ? 'Memproses AI...'
+                  : 'Running AI...'
                 : lang === 'id'
-                  ? 'Tulis Naskah Lengkap (Gemini AI)'
-                  : 'Write Full Paper (Gemini AI)'}
+                  ? 'Tulis Bab IV (Gemini AI)'
+                  : 'Write Ch. IV (Gemini AI)'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-full-power-ai"
+            disabled={aiLoading}
+            onClick={handleFullPowerAiBab4}
+            title={
+              lang === 'id'
+                ? 'Otomatis susun Codebook, baca & kode dokumen, bangun Network, lalu tulis Bab IV sesuai Prodi & Aspek'
+                : 'Auto-generate Codebook, code docs, build Network, and write Chapter IV'
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-[#0F766E] to-[#115E59] text-white shadow-xs hover:brightness-110 disabled:opacity-50 whitespace-nowrap"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>{lang === 'id' ? 'Full Power AI (Otomatis → Bab IV)' : 'Full Power AI → Ch. IV'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAcademicConfig((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap ${
+              showAcademicConfig
+                ? 'border-teal-300 dark:border-teal-700 bg-teal-50/70 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300'
+                : 'border-stone-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span>{lang === 'id' ? 'Prodi & Aspek' : 'Program & Aspects'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowKeyBox((v) => !v)}
             title="Atur API Key Gemini Anda"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 whitespace-nowrap"
           >
-            <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+            <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span className="hidden sm:inline">API Key</span>
           </button>
 
@@ -517,6 +1004,112 @@ export const ReportWorkspace: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Konfigurasi Akademik Bab IV: Jenjang, Prodi & Aspek Penelitian */}
+      {showAcademicConfig && (
+        <div
+          data-testid="report-academic-config"
+          className="px-4 py-2.5 bg-stone-50/90 dark:bg-slate-900/90 border-b border-stone-200 dark:border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs print:hidden"
+        >
+          <div className="flex items-center gap-1.5">
+            <GraduationCap className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {lang === 'id' ? 'Format:' : 'Level:'}
+            </span>
+            <div className="inline-flex rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-0.5">
+              {(
+                [
+                  { id: 'skripsi', label: 'Skripsi (S1)' },
+                  { id: 'tesis', label: 'Tesis (S2)' },
+                  { id: 'disertasi', label: 'Disertasi (S3)' },
+                ] as const
+              ).map((lvl) => (
+                <button
+                  key={lvl.id}
+                  type="button"
+                  onClick={() => setDegreeLevel(lvl.id)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    degreeLevel === lvl.id
+                      ? 'bg-[#0F766E] text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {lvl.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="report-prodi-input"
+              className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+            >
+              {lang === 'id' ? 'Program Studi:' : 'Study Program:'}
+            </label>
+            <input
+              id="report-prodi-input"
+              data-testid="report-prodi-input"
+              type="text"
+              value={studyProgram}
+              onChange={(e) => setStudyProgram(e.target.value)}
+              placeholder={
+                lang === 'id'
+                  ? 'Contoh: Kesehatan Masyarakat / Manajemen / Komunikasi'
+                  : 'e.g., Public Health / Communication'
+              }
+              className="w-56 sm:w-64 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[240px]">
+            <span className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              {lang === 'id' ? 'Aspek Penelitian:' : 'Research Aspects:'}
+            </span>
+            {researchAspects.map((asp) => (
+              <span
+                key={asp}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[11px] font-medium text-[#0F766E] dark:text-teal-300"
+              >
+                <span>{asp}</span>
+                <button
+                  type="button"
+                  onClick={() => setResearchAspects((prev) => prev.filter((x) => x !== asp))}
+                  className="hover:text-red-600"
+                  aria-label={`Hapus aspek ${asp}`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+            <div className="inline-flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="report-aspect-input"
+                value={aspectInput}
+                onChange={(e) => setAspectInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddAspect();
+                  }
+                }}
+                placeholder={lang === 'id' ? 'Tambah aspek (Enter)...' : 'Add aspect (Enter)...'}
+                className="w-40 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
+              />
+              <button
+                type="button"
+                data-testid="btn-add-aspect"
+                onClick={handleAddAspect}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-700 whitespace-nowrap"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Tambah</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Optional BYOK Key bar & error alert */}
       {showKeyBox && (
         <div className="px-4 py-2.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 flex flex-wrap items-center gap-3 text-xs print:hidden">
@@ -540,6 +1133,30 @@ export const ReportWorkspace: React.FC<Props> = ({
           <span className="w-full text-[11px] text-amber-800 dark:text-amber-300">
             Semua data bersifat lokal dan kami tidak menyimpan data Anda. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI.
           </span>
+        </div>
+      )}
+
+      {/* Live AI Progress Bar */}
+      {aiLoading && (
+        <div
+          data-testid="report-ai-progress"
+          className="px-4 py-2.5 bg-teal-50/90 dark:bg-teal-950/40 border-b border-teal-200 dark:border-teal-800 space-y-1.5 print:hidden"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-[#0F766E] dark:text-teal-300">
+              <span className="w-2 h-2 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-ping" />
+              <span>{aiProgressStage ?? (lang === 'id' ? 'Gemini AI sedang bekerja...' : 'Gemini AI running...')}</span>
+            </div>
+            <span className="font-mono font-bold text-[#0F766E] dark:text-teal-300 tabular-nums">
+              {aiProgressPct}%
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-teal-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#0F766E] to-[#F59E0B] transition-all duration-300"
+              style={{ width: `${Math.max(4, aiProgressPct)}%` }}
+            />
+          </div>
         </div>
       )}
 
@@ -888,8 +1505,12 @@ export const ReportWorkspace: React.FC<Props> = ({
                         </span>
                       </div>
 
-                      <div className="w-full rounded-lg border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-                        <svg viewBox="0 0 640 380" className="w-full h-auto block">
+                      <div className="w-full rounded-lg border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden p-2">
+                        <svg
+                          viewBox={visualData.networkViewBox}
+                          preserveAspectRatio="xMidYMid meet"
+                          className="w-full max-h-[460px] h-auto block"
+                        >
                           <defs>
                             {Object.entries(REPORT_RELATION_META).map(([k, meta]) => (
                               <marker
@@ -917,17 +1538,17 @@ export const ReportWorkspace: React.FC<Props> = ({
                             const dist = Math.max(1, Math.hypot(dx, dy));
                             const nx = -dy / dist;
                             const ny = dx / dist;
-                            const isTightHorizontal = Math.abs(dy) < 28 && dist < 245;
+                            const isTightHorizontal = Math.abs(dy) < 36 && dist < 290;
                             let cx: number;
                             let cy: number;
                             if (isTightHorizontal) {
                               const midY = (srcPos.y + tgtPos.y) / 2;
-                              const archUp = midY > 95;
-                              const archDist = 66 + (rIdx % 2) * 20;
+                              const archUp = midY > 110;
+                              const archDist = 72 + (rIdx % 2) * 22;
                               cx = (srcPos.x + tgtPos.x) / 2;
                               cy = archUp ? midY - archDist : midY + archDist;
                             } else {
-                              const bend = (rIdx % 2 === 0 ? 1 : -1) * Math.min(26, dist * 0.14);
+                              const bend = (rIdx % 2 === 0 ? 1 : -1) * Math.min(34, dist * 0.14);
                               cx = (srcPos.x + tgtPos.x) / 2 + nx * bend;
                               cy = (srcPos.y + tgtPos.y) / 2 + ny * bend;
                             }
@@ -938,17 +1559,19 @@ export const ReportWorkspace: React.FC<Props> = ({
                             ) => {
                               const vx = toward.x - from.x;
                               const vy = toward.y - from.y;
-                              const sx = vx !== 0 ? (74 + pad) / Math.abs(vx) : Infinity;
-                              const sy = vy !== 0 ? (18 + pad) / Math.abs(vy) : Infinity;
+                              const sx = vx !== 0 ? (82 + pad) / Math.abs(vx) : Infinity;
+                              const sy = vy !== 0 ? (21 + pad) / Math.abs(vy) : Infinity;
                               const t = Math.min(1, Math.min(sx, sy));
                               return { x: from.x + vx * t, y: from.y + vy * t };
                             };
                             const sPt = clipBorder(srcPos, { x: cx, y: cy }, 2);
-                            const ePt = clipBorder(tgtPos, { x: cx, y: cy }, 4);
+                            const ePt = clipBorder(tgtPos, { x: cx, y: cy }, 5);
                             const lx = 0.25 * sPt.x + 0.5 * cx + 0.25 * ePt.x;
                             const ly = 0.25 * sPt.y + 0.5 * cy + 0.25 * ePt.y;
                             const strokeWidth =
-                              rel.strength === 'high' ? 2.6 : rel.strength === 'low' ? 1.4 : 2;
+                              rel.strength === 'high' ? 2.6 : rel.strength === 'low' ? 1.5 : 2;
+                            const relLabel = lang === 'id' ? meta.id : meta.en;
+                            const pillW = Math.max(84, Math.round(relLabel.length * 5.8 + 16));
                             return (
                               <g key={rel.id}>
                                 <path
@@ -956,29 +1579,29 @@ export const ReportWorkspace: React.FC<Props> = ({
                                   fill="none"
                                   stroke={meta.color}
                                   strokeWidth={strokeWidth}
-                                  strokeDasharray={rel.relation === 'associated_with' ? '4 3' : undefined}
+                                  strokeDasharray={rel.relation === 'associated_with' ? '5 3' : undefined}
                                   markerEnd={`url(#rep-arrow-${rel.relation})`}
                                   opacity={0.9}
                                 />
                                 <rect
-                                  x={lx - 48}
-                                  y={ly - 9}
-                                  width={96}
-                                  height={17}
-                                  rx={4}
+                                  x={lx - pillW / 2}
+                                  y={ly - 9.5}
+                                  width={pillW}
+                                  height={19}
+                                  rx={5}
                                   fill="#ffffff"
                                   stroke={meta.color}
-                                  strokeWidth={0.9}
+                                  strokeWidth={1}
                                 />
                                 <text
                                   x={lx}
-                                  y={ly + 3}
+                                  y={ly + 3.5}
                                   textAnchor="middle"
-                                  fontSize={8.5}
+                                  fontSize={9}
                                   fontWeight={700}
                                   fill={meta.color}
                                 >
-                                  {lang === 'id' ? meta.id : meta.en}
+                                  {relLabel}
                                 </text>
                               </g>
                             );
@@ -991,32 +1614,32 @@ export const ReportWorkspace: React.FC<Props> = ({
                             const label =
                               code.name.length > 18 ? `${code.name.slice(0, 17)}…` : code.name;
                             return (
-                              <g key={code.id} transform={`translate(${pos.x - 74}, ${pos.y - 18})`}>
+                              <g key={code.id} transform={`translate(${pos.x - 82}, ${pos.y - 21})`}>
                                 <rect
-                                  width={148}
-                                  height={36}
-                                  rx={8}
+                                  width={164}
+                                  height={42}
+                                  rx={9}
                                   fill="#ffffff"
                                   stroke={code.color}
                                   strokeWidth={2}
                                 />
-                                <rect width={7} height={36} rx={3} fill={code.color} />
+                                <rect x={5} y={7} width={5} height={28} rx={2.5} fill={code.color} />
                                 <text
-                                  x={15}
-                                  y={22}
-                                  fontSize={10}
+                                  x={16}
+                                  y={25}
+                                  fontSize={10.5}
                                   fontWeight={700}
                                   fill="#0F172A"
                                 >
                                   {label}
                                 </text>
                                 <text
-                                  x={140}
-                                  y={22}
+                                  x={155}
+                                  y={25}
                                   textAnchor="end"
-                                  fontSize={9}
-                                  fontWeight={600}
-                                  fill="#64748B"
+                                  fontSize={9.5}
+                                  fontWeight={700}
+                                  fill={code.color}
                                 >
                                   {freq}x
                                 </text>
