@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   FileText,
@@ -239,6 +239,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
 
   // Network View drag, zoom/pan, drop & connector builder
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const networkViewportRef = useRef<HTMLDivElement | null>(null);
   const dragMovedRef = useRef(false);
   const panAnchorRef = useRef<{
     clientX: number;
@@ -251,6 +252,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [isNetworkDropOver, setIsNetworkDropOver] = useState(false);
   const [networkZoom, setNetworkZoom] = useState<number>(1);
   const [networkPan, setNetworkPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const networkZoomRef = useRef<number>(1);
+  const networkPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanningNetwork, setIsPanningNetwork] = useState(false);
   const [hiddenNetworkCodeIds, setHiddenNetworkCodeIds] = useState<string[]>([]);
   const [connectingLine, setConnectingLine] = useState<{
@@ -292,8 +295,10 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [chartMetric, setChartMetric] = useState<'code_freq' | 'doc_quotes' | 'word_top'>('code_freq');
   const [hierarchySearch, setHierarchySearch] = useState('');
   const [hierarchyLayoutMode, setHierarchyLayoutMode] = useState<'nested_nvivo' | 'tree_diagram' | 'matrix_grid'>('nested_nvivo');
-  const [hierarchyBoxShape, setHierarchyBoxShape] = useState<'sharp' | 'rounded' | 'soft'>('sharp');
+  const [hierarchyBoxShape, setHierarchyBoxShape] = useState<'sharp' | 'rounded' | 'soft'>('rounded');
   const [hierarchySelectedCodeId, setHierarchySelectedCodeId] = useState<string | null>(null);
+  const [hierarchyDragCodeId, setHierarchyDragCodeId] = useState<string | null>(null);
+  const [hierarchyDropTargetId, setHierarchyDropTargetId] = useState<string | null>(null);
   const [pairCodeAId, setPairCodeAId] = useState<string>('');
   const [pairCodeBId, setPairCodeBId] = useState<string>('');
   const [pairLinkRelType, setPairLinkRelType] = useState<QualRelationType>('supports');
@@ -996,22 +1001,59 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     };
   };
 
+  networkZoomRef.current = networkZoom;
+  networkPanRef.current = networkPan;
+
   const applyNetworkZoom = (nextZoomRaw: number, focalSvg?: { x: number; y: number }) => {
-    const clamped = Math.max(0.35, Math.min(2.2, Number(nextZoomRaw.toFixed(2))));
+    const curZoom = networkZoomRef.current;
+    const curPan = networkPanRef.current;
+    const clamped = Math.max(0.35, Math.min(2.4, Number(nextZoomRaw.toFixed(2))));
     const fx = focalSvg?.x ?? NETWORK_CANVAS_W / 2;
     const fy = focalSvg?.y ?? NETWORK_CANVAS_H / 2;
-    const worldX = (fx - networkPan.x) / networkZoom;
-    const worldY = (fy - networkPan.y) / networkZoom;
-    setNetworkZoom(clamped);
-    setNetworkPan({
+    const worldX = (fx - curPan.x) / curZoom;
+    const worldY = (fy - curPan.y) / curZoom;
+    const nextPan = {
       x: fx - worldX * clamped,
       y: fy - worldY * clamped,
-    });
+    };
+    networkZoomRef.current = clamped;
+    networkPanRef.current = nextPan;
+    setNetworkZoom(clamped);
+    setNetworkPan(nextPan);
   };
 
+  useEffect(() => {
+    const container = networkViewportRef.current;
+    if (!container || activeTab !== 'network') return;
+    const handleNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      const svgPt = clientToSvgCoords(e.clientX, e.clientY);
+      applyNetworkZoom(networkZoomRef.current + delta, svgPt);
+    };
+    container.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => container.removeEventListener('wheel', handleNativeWheel);
+  }, [activeTab, qualitative.codes.length > 0]);
+
   const handleResetNetworkViewport = () => {
+    networkZoomRef.current = 1;
+    networkPanRef.current = { x: 0, y: 0 };
     setNetworkZoom(1);
     setNetworkPan({ x: 0, y: 0 });
+  };
+
+  const handleRemoveBoxFromNetwork = (codeId: string, codeName?: string) => {
+    setHiddenNetworkCodeIds((prev) => (prev.includes(codeId) ? prev : [...prev, codeId]));
+    setSelectedNetworkCodeId((prev) => (prev === codeId ? null : prev));
+    setSelectedRelationId(null);
+    if (codeName) {
+      setStatusMessage(
+        lang === 'id'
+          ? `Kotak "${codeName}" dihapus dari kanvas Network (tetap tersimpan di Codebook kiri & bisa diseret ulang kapan saja).`
+          : `Node "${codeName}" removed from Network canvas.`
+      );
+    }
   };
 
   const handleNetworkMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -3497,6 +3539,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   </div>
                 ) : (
                   <div
+                    ref={networkViewportRef}
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'copy';
@@ -3504,7 +3547,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     }}
                     onDragLeave={() => setIsNetworkDropOver(false)}
                     onDrop={handleNetworkCanvasDrop}
-                    className={`relative rounded-xl transition-all ${
+                    className={`relative rounded-xl overscroll-contain transition-all ${
                       isNetworkDropOver ? 'ring-2 ring-[#0F766E] ring-offset-2 dark:ring-offset-slate-900' : ''
                     }`}
                   >
@@ -3555,12 +3598,6 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       ref={svgRef}
                       data-testid="network-view-svg"
                       viewBox={`0 0 ${NETWORK_CANVAS_W} ${NETWORK_CANVAS_H}`}
-                      onWheel={(e) => {
-                        e.preventDefault();
-                        const delta = e.deltaY < 0 ? 0.12 : -0.12;
-                        const svgPt = clientToSvgCoords(e.clientX, e.clientY);
-                        applyNetworkZoom(networkZoom + delta, svgPt);
-                      }}
                       onMouseDown={(e) => {
                         const targetEl = e.target as Element;
                         if (targetEl.getAttribute('data-bg') === 'true') {
@@ -3923,49 +3960,72 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                   {freq}x
                                 </text>
 
-                                {/* Small Square Connector Handle Directly Above Selected Code Box */}
+                                {/* Small Square Connector Handle + Individual Box Delete Button on Selected Code Box */}
                                 {isSelected && (
-                                  <g
-                                    data-testid="network-connector-handle"
-                                    onMouseDown={(e) => {
-                                      e.stopPropagation();
-                                      setConnectingLine({
-                                        sourceCodeId: c.id,
-                                        x: pos.x,
-                                        y: pos.y - 39,
-                                      });
-                                    }}
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="cursor-crosshair"
-                                  >
-                                    <title>Tarik kotak kecil ini ke box code lain untuk menarik garis relasi</title>
-                                    <line
-                                      x1="0"
-                                      y1="-23"
-                                      x2="0"
-                                      y2="-33"
-                                      stroke={c.color}
-                                      strokeWidth="2"
-                                    />
-                                    <rect
-                                      x="-7"
-                                      y="-46"
-                                      width="14"
-                                      height="14"
-                                      rx="2.5"
-                                      className="fill-white dark:fill-slate-900"
-                                      stroke={c.color}
-                                      strokeWidth="2"
-                                    />
-                                    <rect
-                                      x="-2.5"
-                                      y="-41.5"
-                                      width="5"
-                                      height="5"
-                                      rx="0.5"
-                                      fill={c.color}
-                                    />
-                                  </g>
+                                  <>
+                                    <g
+                                      data-testid="network-connector-handle"
+                                      onMouseDown={(e) => {
+                                        e.stopPropagation();
+                                        setConnectingLine({
+                                          sourceCodeId: c.id,
+                                          x: pos.x,
+                                          y: pos.y - 39,
+                                        });
+                                      }}
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="cursor-crosshair"
+                                    >
+                                      <title>Tarik kotak kecil ini ke box code lain untuk menarik garis relasi</title>
+                                      <line
+                                        x1="0"
+                                        y1="-23"
+                                        x2="0"
+                                        y2="-33"
+                                        stroke={c.color}
+                                        strokeWidth="2"
+                                      />
+                                      <rect
+                                        x="-7"
+                                        y="-46"
+                                        width="14"
+                                        height="14"
+                                        rx="2.5"
+                                        className="fill-white dark:fill-slate-900"
+                                        stroke={c.color}
+                                        strokeWidth="2"
+                                      />
+                                      <rect
+                                        x="-2.5"
+                                        y="-41.5"
+                                        width="5"
+                                        height="5"
+                                        rx="0.5"
+                                        fill={c.color}
+                                      />
+                                    </g>
+
+                                    {/* Individual Box Delete (×) Badge on Top-Right of Selected Box */}
+                                    <g
+                                      data-testid={`network-delete-node-${c.id}`}
+                                      transform="translate(82, -23)"
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRemoveBoxFromNetwork(c.id, c.name);
+                                      }}
+                                      className="cursor-pointer"
+                                    >
+                                      <title>Hapus kotak "{c.name}" dari peta Network</title>
+                                      <circle cx="0" cy="0" r="10" fill="#DC2626" stroke="#ffffff" strokeWidth="1.8" />
+                                      <path
+                                        d="M -3.5 -3.5 L 3.5 3.5 M 3.5 -3.5 L -3.5 3.5"
+                                        stroke="#ffffff"
+                                        strokeWidth="1.8"
+                                        strokeLinecap="round"
+                                      />
+                                    </g>
+                                  </>
                                 )}
                               </g>
                             );
@@ -4133,26 +4193,41 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                 (Tarik kotak kecil di atas box untuk hubungkan garis)
                               </span>
                             </div>
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setHiddenNetworkCodeIds((prev) =>
-                                    prev.includes(selCode.id) ? prev : [...prev, selCode.id]
-                                  );
-                                  setSelectedNetworkCodeId(null);
-                                }}
-                                className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                data-testid="btn-remove-node-network"
+                                onClick={() => handleRemoveBoxFromNetwork(selCode.id, selCode.name)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 whitespace-nowrap"
                               >
-                                <EyeOff className="w-3 h-3" />
-                                <span>Sembunyikan dari Kanvas</span>
+                                <X className="w-3 h-3" />
+                                <span>Hapus Kotak dari Peta</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="btn-delete-code-permanent"
+                                onClick={() => {
+                                  const cid = selCode.id;
+                                  const cname = selCode.name;
+                                  setSelectedNetworkCodeId(null);
+                                  deleteCodeById(cid);
+                                  setStatusMessage(
+                                    lang === 'id'
+                                      ? `Code & kotak "${cname}" dihapus permanen dari proyek.`
+                                      : `Code "${cname}" permanently deleted.`
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-stone-200 dark:border-slate-700 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Hapus Code Permanen</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setSelectedNetworkCodeId(null)}
-                                className="text-[11px] font-medium text-[#0F766E] dark:text-teal-300 hover:underline"
+                                className="text-[11px] font-medium text-[#0F766E] dark:text-teal-300 hover:underline px-1"
                               >
-                                Tampilkan Semua
+                                Tutup
                               </button>
                             </div>
                           </div>
@@ -4285,7 +4360,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             </div>
           )}
 
-          {/* TAB 2B: NVIVO-STYLE NESTED HIERARCHY BOXES + TREE + MATRIX + SHAPE/COLOR CUSTOMIZER */}
+          {/* TAB 2B: REDESIGNED CLEAR & INTUITIVE NVIVO HIERARCHY BOXES */}
           {activeTab === 'hierarchy' && (() => {
             const shapeClass =
               hierarchyBoxShape === 'sharp'
@@ -4310,11 +4385,42 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               );
             };
 
+            const wouldCreateCycle = (draggedId: string, candidateParentId: string): boolean => {
+              if (draggedId === candidateParentId) return true;
+              let curr: string | null | undefined = candidateParentId;
+              const seen = new Set<string>();
+              while (curr && !seen.has(curr)) {
+                if (curr === draggedId) return true;
+                seen.add(curr);
+                curr = qualitative.codes.find((c) => c.id === curr)?.parentId;
+              }
+              return false;
+            };
+
+            const assignCodeParent = (childId: string, newParentId: string | null) => {
+              if (newParentId && wouldCreateCycle(childId, newParentId)) return;
+              onUpdateQualitative({
+                ...qualitative,
+                codes: qualitative.codes.map((c) =>
+                  c.id === childId ? { ...c, parentId: newParentId } : c
+                ),
+              });
+            };
+
             const filteredRoots = hierarchicalCodes.roots.filter((r) => matchesSubtree(r));
+            const parentGroups = filteredRoots.filter(
+              (r) => (hierarchicalCodes.childrenByParent.get(r.id)?.length ?? 0) > 0
+            );
+            const standaloneCodes = filteredRoots.filter(
+              (r) => (hierarchicalCodes.childrenByParent.get(r.id)?.length ?? 0) === 0
+            );
+            const totalQuotesAll = Math.max(1, qualitative.quotations.length);
+            const nestedChildCount = qualitative.codes.filter((c) => Boolean(c.parentId)).length;
 
             const renderNvivoNestedBox = (
               code: QualCode,
               depth: number,
+              parentClusterTotal: number,
               visited = new Set<string>()
             ): React.ReactNode => {
               if (visited.has(code.id)) return null;
@@ -4325,15 +4431,47 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               const directFreq = hierarchicalCodes.freqMap.get(code.id) ?? 0;
               const clusterFreq = hierarchicalCodes.clusterFreqMap.get(code.id) ?? directFreq;
               const isSelected = hierarchySelectedCodeId === code.id;
+              const isDropHover = hierarchyDropTargetId === code.id;
               const rgb = hexToRgbTuple(code.color);
+              const sharePct =
+                parentClusterTotal > 0 ? Math.round((clusterFreq / parentClusterTotal) * 100) : 0;
 
-              // Proportional sizing like NVivo Hierarchy Charts
-              const flexWeight = Math.max(1, clusterFreq + children.length);
-              const minBasis = depth === 0 ? (children.length > 0 ? 310 : 210) : children.length > 0 ? 195 : 145;
+              const flexWeight = Math.max(1, clusterFreq + children.length * 1.5);
+              const minBasis = depth === 0 ? (children.length > 0 ? 340 : 230) : children.length > 0 ? 220 : 170;
 
               return (
                 <div
                   key={code.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.stopPropagation();
+                    setHierarchyDragCodeId(code.id);
+                    e.dataTransfer.setData('text/plain', code.id);
+                  }}
+                  onDragEnd={() => {
+                    setHierarchyDragCodeId(null);
+                    setHierarchyDropTargetId(null);
+                  }}
+                  onDragOver={(e) => {
+                    if (!hierarchyDragCodeId || wouldCreateCycle(hierarchyDragCodeId, code.id)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (hierarchyDropTargetId !== code.id) setHierarchyDropTargetId(code.id);
+                  }}
+                  onDragLeave={(e) => {
+                    e.stopPropagation();
+                    if (hierarchyDropTargetId === code.id) setHierarchyDropTargetId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const draggedId = hierarchyDragCodeId || e.dataTransfer.getData('text/plain');
+                    setHierarchyDragCodeId(null);
+                    setHierarchyDropTargetId(null);
+                    if (draggedId && !wouldCreateCycle(draggedId, code.id)) {
+                      assignCodeParent(draggedId, code.id);
+                    }
+                  }}
                   data-testid={depth === 0 ? `nvivo-root-box-${code.id}` : `nvivo-child-box-${code.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -4344,111 +4482,147 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     borderColor: code.color,
                     backgroundColor:
                       depth === 0
-                        ? `rgba(${rgb}, 0.06)`
+                        ? `rgba(${rgb}, 0.05)`
                         : depth === 1
-                          ? `rgba(${rgb}, 0.13)`
-                          : `rgba(${rgb}, 0.2)`,
+                          ? `rgba(${rgb}, 0.12)`
+                          : `rgba(${rgb}, 0.19)`,
                   }}
                   className={`${shapeClass} border-2 flex flex-col justify-between transition-all cursor-pointer overflow-hidden ${
-                    isSelected ? 'ring-2 ring-amber-500 ring-offset-1' : 'hover:shadow-sm'
+                    isDropHover
+                      ? 'ring-2 ring-[#0F766E] ring-offset-2 scale-[1.01]'
+                      : isSelected
+                        ? 'ring-2 ring-amber-500 ring-offset-1 shadow-sm'
+                        : 'hover:shadow-sm'
                   }`}
                 >
-                  {/* Colored Header Strip inside Box */}
+                  {/* Clear Box Header with Role Label (Tema Induk vs Sub-kode) */}
                   <div
                     style={{
                       backgroundColor: `rgba(${rgb}, ${depth === 0 ? 0.16 : 0.22})`,
-                      borderBottom: `1px solid rgba(${rgb}, 0.3)`,
+                      borderBottom: `1px solid rgba(${rgb}, 0.28)`,
                     }}
-                    className="px-2.5 py-1.5 flex items-center justify-between gap-2"
+                    className="px-3 py-2 flex items-center justify-between gap-2"
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <input
                         type="color"
                         value={code.color}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => handleUpdateCodeColor(code.id, e.target.value)}
-                        title={`Pilih warna bebas untuk ${code.name}`}
+                        title={`Ubah warna kotak "${code.name}"`}
                         aria-label={`Warna kustom ${code.name}`}
-                        className="w-3.5 h-3.5 rounded-xs border-0 p-0 bg-transparent cursor-pointer shrink-0"
+                        className="w-4 h-4 rounded border-0 p-0 bg-transparent cursor-pointer shrink-0"
                       />
-                      <span
-                        className={`truncate ${
-                          depth === 0 ? 'font-display text-xs font-bold' : 'text-[11px] font-bold'
-                        } text-slate-900 dark:text-white`}
-                        title={code.name}
-                      >
-                        {code.name}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            style={{ color: code.color }}
+                            className="text-[9px] font-extrabold uppercase tracking-wider"
+                          >
+                            {children.length > 0
+                              ? 'Tema Induk'
+                              : depth > 0
+                                ? `Sub-kode Lv.${depth}`
+                                : 'Kode Mandiri'}
+                          </span>
+                        </div>
+                        <div
+                          className={`truncate ${
+                            depth === 0 ? 'font-display text-xs font-bold' : 'text-[11px] font-bold'
+                          } text-slate-900 dark:text-white`}
+                          title={code.name}
+                        >
+                          {code.name}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+
+                    <div className="flex flex-col items-end shrink-0">
                       <span
                         style={{ backgroundColor: code.color }}
-                        className="px-1.5 py-0.5 rounded-xs font-mono text-[10px] font-bold text-white tabular-nums"
+                        className="px-2 py-0.5 rounded text-[10px] font-bold text-white tabular-nums whitespace-nowrap"
                       >
-                        {children.length > 0 ? `${clusterFreq} (${directFreq})` : `${directFreq}x`}
+                        {children.length > 0 ? `${clusterFreq} kutipan total` : `${directFreq} kutipan`}
                       </span>
+                      {parentClusterTotal > 0 && depth > 0 && (
+                        <span className="text-[9px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums mt-0.5">
+                          {sharePct}% dari induk
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  {/* Nested Children Boxes Literally Inside Parent Box (NVivo Style) OR Leaf Summary */}
+                  {/* Inner Content: Nested Children Boxes Inside Parent Box OR Leaf Code Controls */}
                   {children.length > 0 ? (
-                    <div className="p-2.5 flex-1 flex flex-wrap gap-2 items-stretch content-stretch">
-                      {children.map((ch) => renderNvivoNestedBox(ch, depth + 1, nextVisited))}
+                    <div className="p-2.5 flex-1 flex flex-wrap gap-2.5 items-stretch content-stretch">
+                      {children.map((ch) => renderNvivoNestedBox(ch, depth + 1, Math.max(1, clusterFreq), nextVisited))}
                     </div>
                   ) : (
-                    <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5 text-[11px]">
-                      {code.definition ? (
-                        <p className="text-slate-600 dark:text-slate-300 leading-snug line-clamp-3">
-                          {code.definition}
-                        </p>
-                      ) : (
-                        <span className="text-slate-400 italic text-[10px]">
-                          {directFreq} kutipan terkode
-                        </span>
-                      )}
+                    <div className="p-2.5 flex-1 flex flex-col justify-between gap-2 text-[11px]">
+                      <div className="space-y-1.5">
+                        {/* Proportional visual share bar */}
+                        <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${Math.max(4, Math.min(100, sharePct))}%`,
+                              backgroundColor: code.color,
+                            }}
+                          />
+                        </div>
+                        {code.definition ? (
+                          <p className="text-slate-600 dark:text-slate-300 leading-snug line-clamp-2 text-[11px]">
+                            {code.definition}
+                          </p>
+                        ) : (
+                          <span className="text-slate-500 dark:text-slate-400 text-[10px]">
+                            Klik kotak untuk baca {directFreq} kutipan atau seret ke kotak lain untuk jadikan sub-kode.
+                          </span>
+                        )}
+                      </div>
+
                       <div
-                        className="flex flex-wrap items-center justify-between gap-1 pt-1"
+                        className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-black/10 dark:border-white/10"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="flex items-center gap-1">
-                          {CODE_PALETTE.slice(0, 5).map((col) => (
+                          {depth > 0 ? (
                             <button
-                              key={col}
                               type="button"
-                              onClick={() => handleUpdateCodeColor(code.id, col)}
-                              style={{ backgroundColor: col }}
-                              aria-label={`Warna cepat ${code.name}`}
-                              className={`w-3 h-3 rounded-xs ${
-                                code.color.toLowerCase() === col.toLowerCase()
-                                  ? 'ring-1 ring-offset-1 ring-slate-900 dark:ring-white'
-                                  : 'opacity-70 hover:opacity-100'
-                              }`}
-                            />
-                          ))}
+                              onClick={() => assignCodeParent(code.id, null)}
+                              className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:bg-white whitespace-nowrap"
+                            >
+                              Keluarkan ke Induk
+                            </button>
+                          ) : (
+                            <select
+                              value={code.parentId ?? ''}
+                              onChange={(e) => assignCodeParent(code.id, e.target.value || null)}
+                              aria-label={`Masukkan ${code.name} ke tema induk`}
+                              className="rounded border border-stone-300 dark:border-slate-700 bg-white/95 dark:bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200 max-w-36"
+                            >
+                              <option value="">Jadikan Sub-kode dari...</option>
+                              {qualitative.codes
+                                .filter((other) => other.id !== code.id && !wouldCreateCycle(code.id, other.id))
+                                .map((other) => (
+                                  <option key={other.id} value={other.id}>
+                                    Masuk ke: {other.name}
+                                  </option>
+                                ))}
+                            </select>
+                          )}
                         </div>
-                        <select
-                          value={code.parentId ?? ''}
-                          onChange={(e) => {
-                            const newParentId = e.target.value || null;
-                            onUpdateQualitative({
-                              ...qualitative,
-                              codes: qualitative.codes.map((c) =>
-                                c.id === code.id ? { ...c, parentId: newParentId } : c
-                              ),
-                            });
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCodeParentId(code.id);
+                            setCodeColor(code.color);
+                            setShowNewCodeModal(true);
                           }}
-                          aria-label={`Pindahkan induk ${code.name}`}
-                          className="rounded border border-stone-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200 max-w-28"
+                          className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900 text-[10px] font-semibold text-[#0F766E] dark:text-teal-300 hover:bg-white whitespace-nowrap"
                         >
-                          <option value="">Induk Mandiri</option>
-                          {qualitative.codes
-                            .filter((other) => other.id !== code.id)
-                            .map((other) => (
-                              <option key={other.id} value={other.id}>
-                                Masuk: {other.name}
-                              </option>
-                            ))}
-                        </select>
+                          + Sub-kode
+                        </button>
                       </div>
                     </div>
                   )}
@@ -4457,12 +4631,23 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   {children.length > 0 && (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="px-2.5 py-1.5 border-t border-black/10 dark:border-white/10 bg-white/60 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                      className="px-3 py-1.5 border-t border-black/10 dark:border-white/10 bg-white/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2 text-[10px]"
                     >
-                      <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                        {children.length} kotak bersarang · {clusterFreq}x cluster
+                      <span className="text-slate-600 dark:text-slate-300 font-medium tabular-nums">
+                        Berisi <strong>{children.length}</strong> sub-kode ·{' '}
+                        {directFreq > 0 ? `${directFreq} kutipan langsung di induk · ` : ''}
+                        {Math.round((clusterFreq / totalQuotesAll) * 100)}% dari seluruh korpus
                       </span>
                       <div className="flex items-center gap-1.5">
+                        {depth > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => assignCodeParent(code.id, null)}
+                            className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:brightness-95 font-medium"
+                          >
+                            Lepas Induk
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -4470,9 +4655,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                             setCodeColor(code.color);
                             setShowNewCodeModal(true);
                           }}
-                          className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 font-medium"
+                          className="px-2 py-0.5 rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:brightness-95 font-semibold"
                         >
-                          + Sub-kotak
+                          + Sub-kode
                         </button>
                         <button
                           type="button"
@@ -4480,9 +4665,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                             setSelectedNetworkCodeId(code.id);
                             setActiveTab('network');
                           }}
-                          className="px-1.5 py-0.5 rounded border border-stone-300 dark:border-slate-700 text-[#0F766E] dark:text-teal-300 font-semibold hover:bg-white dark:hover:bg-slate-800"
+                          className="px-2 py-0.5 rounded border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 font-semibold hover:brightness-95"
                         >
-                          Network →
+                          Lihat di Network →
                         </button>
                       </div>
                     </div>
@@ -4501,6 +4686,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               nextVisited.add(code.id);
               const children = hierarchicalCodes.childrenByParent.get(code.id) ?? [];
               const freq = hierarchicalCodes.freqMap.get(code.id) ?? 0;
+              const clusterFreq = hierarchicalCodes.clusterFreqMap.get(code.id) ?? freq;
               return (
                 <div key={code.id} className="space-y-2">
                   <div
@@ -4530,7 +4716,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       style={{ color: code.color }}
                       className="font-mono text-[11px] font-bold tabular-nums shrink-0"
                     >
-                      {freq}x
+                      {children.length > 0 ? `${clusterFreq} (${freq} langsung)` : `${freq} kutipan`}
                     </span>
                   </div>
                   {children.length > 0 && (
@@ -4566,12 +4752,15 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         <LayoutGrid className="w-4 h-4 text-[#0F766E]" />
                         <span>
                           {lang === 'id'
-                            ? 'Kotak Hierarki NVivo (Kotak Bersarang) & Pohon Tema'
-                            : 'NVivo Nested Hierarchy Boxes & Tree'}
+                            ? 'Kotak Hierarki Tema (Gaya NVivo: Tema Induk → Sub-kode)'
+                            : 'Theme Hierarchy Chart (Parent → Nested Sub-codes)'}
                         </span>
                       </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {hierarchicalCodes.roots.length} kotak induk · {qualitative.codes.length - hierarchicalCodes.roots.length} kotak sub-kode di dalam induk · Ubah bentuk kotak &amp; warna bebas langsung di tiap kotak.
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                        <strong>Cara kerja:</strong> Kotak luar adalah <strong>Tema Induk</strong>, kotak di dalamnya adalah <strong>Sub-kode</strong>, dan ukuran kotak mewakili banyaknya kutipan wawancara.{' '}
+                        <span className="text-[#0F766E] dark:text-teal-400 font-medium">
+                          Seret kotak ke kotak lain untuk mengelompokkannya, atau klik kotak untuk baca kutipan.
+                        </span>
                       </p>
                     </div>
 
@@ -4596,7 +4785,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40 whitespace-nowrap"
                       >
                         <FolderTree className="w-3.5 h-3.5" />
-                        <span>Kelompokkan Hierarki (AI)</span>
+                        <span>Kelompokkan Otomatis (AI)</span>
                       </button>
                       <button
                         type="button"
@@ -4609,15 +4798,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Custom View Mode & Box Shape Controls */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-slate-800 text-xs">
+                  {/* Quick Summary Badges + View Mode & Shape Switcher */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-stone-100 dark:border-slate-800 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-semibold text-slate-500">Tampilan:</span>
                       <div className="inline-flex rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 p-0.5">
                         {[
                           { id: 'nested_nvivo' as const, label: 'Kotak Bersarang (NVivo)' },
                           { id: 'tree_diagram' as const, label: 'Pohon Cabang (Tree)' },
-                          { id: 'matrix_grid' as const, label: 'Matriks Hierarki' },
+                          { id: 'matrix_grid' as const, label: 'Tabel Hierarki' },
                         ].map((m) => (
                           <button
                             key={m.id}
@@ -4633,15 +4821,18 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           </button>
                         ))}
                       </div>
+                      <span className="text-[11px] text-slate-500 tabular-nums px-1">
+                        {parentGroups.length} tema induk · {nestedChildCount} sub-kode · {standaloneCodes.length} kode mandiri
+                      </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[11px] font-semibold text-slate-500">Bentuk Kotak:</span>
                       <div className="inline-flex rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 p-0.5">
                         {[
-                          { id: 'sharp' as const, label: 'Tegas (NVivo)' },
+                          { id: 'sharp' as const, label: 'Tegas' },
                           { id: 'rounded' as const, label: 'Membulat' },
-                          { id: 'soft' as const, label: 'Panel Lembut' },
+                          { id: 'soft' as const, label: 'Lembut' },
                         ].map((sh) => (
                           <button
                             key={sh.id}
@@ -4661,16 +4852,52 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   </div>
                 </div>
 
+                {/* Friendly guidance when all codes are currently flat (no parent-child groups yet) */}
+                {qualitative.codes.length >= 2 && nestedChildCount === 0 && (
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-900 dark:text-amber-200">
+                      <strong>Info:</strong> Saat ini semua kode masih berdiri sendiri (belum disusun jadi <em>Tema Induk → Sub-kode</em>). Pilih <strong>&ldquo;Jadikan Sub-kode dari...&rdquo;</strong> di kotak, seret kotak satu ke atas kotak lain, atau klik <strong>Kelompokkan Otomatis (AI)</strong>.
+                    </span>
+                  </div>
+                )}
+
                 {qualitative.codes.length === 0 ? (
                   <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-12 text-center text-xs text-slate-400">
                     Belum ada kode pada proyek ini. Tambahkan kode atau impor Codebook untuk melihat Kotak Hierarki NVivo.
                   </div>
                 ) : hierarchyLayoutMode === 'nested_nvivo' ? (
-                  <div
-                    data-testid="hierarchy-box-grid"
-                    className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 flex flex-wrap gap-3 items-stretch content-stretch"
-                  >
-                    {filteredRoots.map((root) => renderNvivoNestedBox(root, 0))}
+                  <div data-testid="hierarchy-box-grid" className="space-y-4">
+                    {parentGroups.length > 0 && (
+                      <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-3">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-display font-bold text-slate-800 dark:text-slate-100">
+                            Kelompok Tema Induk &amp; Sub-kode Bersarang ({parentGroups.length})
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            Kotak di dalam = sub-tema penyusun induk
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-3.5 items-stretch content-stretch">
+                          {parentGroups.map((root) => renderNvivoNestedBox(root, 0, totalQuotesAll))}
+                        </div>
+                      </div>
+                    )}
+
+                    {standaloneCodes.length > 0 && (
+                      <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-3">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-display font-bold text-slate-800 dark:text-slate-100">
+                            Kode Mandiri / Belum Dikelompokkan ({standaloneCodes.length})
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            Seret ke Tema Induk di atas atau klik &ldquo;+ Sub-kode&rdquo; untuk menjadikannya Tema Induk
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          {standaloneCodes.map((root) => renderNvivoNestedBox(root, 0, totalQuotesAll))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : hierarchyLayoutMode === 'tree_diagram' ? (
                   <div
@@ -4696,14 +4923,15 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         <tr className="bg-stone-50 dark:bg-slate-950 border-b border-stone-200 dark:border-slate-800">
                           <th className="p-2.5 text-left font-bold">Struktur Tema &amp; Sub-kode</th>
                           <th className="p-2.5 text-center font-bold">Warna</th>
-                          <th className="p-2.5 text-center font-bold">Frekuensi</th>
-                          <th className="p-2.5 text-left font-bold">Definisi &amp; Induk</th>
+                          <th className="p-2.5 text-center font-bold">Jumlah Kutipan</th>
+                          <th className="p-2.5 text-left font-bold">Pindah Tema Induk</th>
+                          <th className="p-2.5 text-left font-bold">Definisi</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
                         {hierarchicalCodes.treeOrder
                           .filter(({ code }) => !qFilter || code.name.toLowerCase().includes(qFilter))
-                          .map(({ code, depth, parentName }) => {
+                          .map(({ code, depth }) => {
                             const freq = hierarchicalCodes.freqMap.get(code.id) ?? 0;
                             const rgb = hexToRgbTuple(code.color);
                             return (
@@ -4744,10 +4972,26 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                   />
                                 </td>
                                 <td className="p-2.5 text-center font-mono tabular-nums font-bold">
-                                  {freq}x
+                                  {freq} kutipan
+                                </td>
+                                <td className="p-2.5">
+                                  <select
+                                    value={code.parentId ?? ''}
+                                    onChange={(e) => assignCodeParent(code.id, e.target.value || null)}
+                                    aria-label={`Atur induk ${code.name}`}
+                                    className="rounded border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px]"
+                                  >
+                                    <option value="">Tema Induk Mandiri</option>
+                                    {qualitative.codes
+                                      .filter((other) => other.id !== code.id && !wouldCreateCycle(code.id, other.id))
+                                      .map((other) => (
+                                        <option key={other.id} value={other.id}>
+                                          Sub-kode dari: {other.name}
+                                        </option>
+                                      ))}
+                                  </select>
                                 </td>
                                 <td className="p-2.5 text-slate-600 dark:text-slate-300">
-                                  {parentName ? `[${parentName}] ` : ''}
                                   {code.definition || '-'}
                                 </td>
                               </tr>
@@ -4761,21 +5005,35 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 {/* Selected Hierarchy Box Verbatim Quotes Inspector */}
                 {selectedHierCode && (
                   <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
                         <span
                           className="w-3 h-3 rounded-xs shrink-0"
                           style={{ backgroundColor: selectedHierCode.color }}
                         />
-                        <span>Kutipan pada "{selectedHierCode.name}" ({selectedHierQuotes.length})</span>
+                        <span>Kutipan pada &ldquo;{selectedHierCode.name}&rdquo; ({selectedHierQuotes.length})</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setHierarchySelectedCodeId(null)}
-                        className="text-[11px] text-slate-500 hover:text-slate-800"
-                      >
-                        Tutup
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const id = selectedHierCode.id;
+                            setHierarchySelectedCodeId(null);
+                            deleteCodeById(id);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:underline font-medium"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Hapus Kode</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHierarchySelectedCodeId(null)}
+                          className="text-[11px] text-slate-500 hover:text-slate-800"
+                        >
+                          Tutup
+                        </button>
+                      </div>
                     </div>
                     {selectedHierQuotes.length === 0 ? (
                       <p className="text-xs text-slate-400">

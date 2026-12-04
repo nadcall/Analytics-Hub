@@ -305,6 +305,8 @@ export const ReportWorkspace: React.FC<Props> = ({
   const [researchAspects, setResearchAspects] = useState<string[]>([]);
   const [aspectInput, setAspectInput] = useState<string>('');
   const [showAcademicConfig, setShowAcademicConfig] = useState(true);
+  const [reportNetworkAutoLayout, setReportNetworkAutoLayout] = useState(true);
+  const [includeIsolatedInReportNet, setIncludeIsolatedInReportNet] = useState(false);
 
   const [draftText, setDraftText] = useState<string>(
     () =>
@@ -767,38 +769,139 @@ export const ReportWorkspace: React.FC<Props> = ({
     const codeFreqs = computeCodeFrequencies(qual);
     const coOccurrence = computeCodeCoOccurrence(qual);
     const groupMatrix = computeCodeByGroupMatrix(qual);
-    const fallbackPositions = computeAutoNetworkLayout(qual.codes, qual.relations, {
-      width: 1280,
-      height: 820,
-      paddingX: 120,
-      paddingY: 70,
-    });
-    const nodePositions: Record<string, { x: number; y: number }> = {};
-    for (const c of qual.codes) {
-      nodePositions[c.id] =
-        qual.nodePositions?.[c.id] ?? fallbackPositions[c.id] ?? { x: 640, y: 410 };
+
+    const linkedCodeIds = new Set<string>();
+    for (const rel of qual.relations) {
+      linkedCodeIds.add(rel.sourceCodeId);
+      linkedCodeIds.add(rel.targetCodeId);
     }
-    const pts = Object.values(nodePositions);
-    let networkViewBox = '0 0 1280 820';
-    if (pts.length > 0) {
+    const connectedCodes = qual.codes.filter((c) => linkedCodeIds.has(c.id));
+    const isolatedCodesCount = Math.max(0, qual.codes.length - connectedCodes.length);
+    const displayNetworkCodes =
+      includeIsolatedInReportNet || connectedCodes.length === 0 ? qual.codes : connectedCodes;
+
+    const targetW = 980;
+    const targetH = Math.max(420, Math.min(720, 240 + displayNetworkCodes.length * 46));
+    const autoPositions = computeAutoNetworkLayout(displayNetworkCodes, qual.relations, {
+      width: targetW,
+      height: targetH,
+      paddingX: 118,
+      paddingY: 74,
+    });
+
+    const nodePositions: Record<string, { x: number; y: number }> = {};
+    for (const c of displayNetworkCodes) {
+      if (!reportNetworkAutoLayout && qual.nodePositions?.[c.id]) {
+        nodePositions[c.id] = qual.nodePositions[c.id];
+      } else {
+        nodePositions[c.id] = autoPositions[c.id] ?? { x: targetW / 2, y: targetH / 2 };
+      }
+    }
+
+    // Precompute canonical curved edges and exact pill labels so viewBox encloses 100% of shapes
+    const pairCounts = new Map<string, number>();
+    const clipBorder = (
+      from: { x: number; y: number },
+      toward: { x: number; y: number },
+      pad: number
+    ) => {
+      const vx = toward.x - from.x;
+      const vy = toward.y - from.y;
+      const hw = 88 + pad;
+      const hh = 24 + pad;
+      const sx = vx !== 0 ? hw / Math.abs(vx) : Infinity;
+      const sy = vy !== 0 ? hh / Math.abs(vy) : Infinity;
+      const t = Math.min(1, Math.min(sx, sy));
+      return { x: from.x + vx * t, y: from.y + vy * t };
+    };
+
+    const networkEdges = qual.relations
+      .map((rel, rIdx) => {
+        const srcPos = nodePositions[rel.sourceCodeId];
+        const tgtPos = nodePositions[rel.targetCodeId];
+        if (!srcPos || !tgtPos) return null;
+
+        const pairKey = [rel.sourceCodeId, rel.targetCodeId].sort().join('__');
+        const occ = pairCounts.get(pairKey) ?? 0;
+        pairCounts.set(pairKey, occ + 1);
+
+        // Canonical perpendicular direction based on sorted endpoints so A->B and B->A always arch oppositely
+        const [aId, bId] =
+          rel.sourceCodeId < rel.targetCodeId
+            ? [rel.sourceCodeId, rel.targetCodeId]
+            : [rel.targetCodeId, rel.sourceCodeId];
+        const pa = nodePositions[aId];
+        const pb = nodePositions[bId];
+        const cdx = pb.x - pa.x;
+        const cdy = pb.y - pa.y;
+        const cdist = Math.max(1, Math.hypot(cdx, cdy));
+        const cnx = -cdy / cdist;
+        const cny = cdx / cdist;
+
+        const dx = tgtPos.x - srcPos.x;
+        const dy = tgtPos.y - srcPos.y;
+        const dist = Math.max(1, Math.hypot(dx, dy));
+        const isTightHorizontal = Math.abs(dy) < 38 && dist < 320;
+        let cx: number;
+        let cy: number;
+        if (isTightHorizontal) {
+          const midY = (srcPos.y + tgtPos.y) / 2;
+          const archSign = occ % 2 === 0 ? -1 : 1;
+          const archDist = 74 + Math.floor(occ / 2) * 26;
+          cx = (srcPos.x + tgtPos.x) / 2;
+          cy = midY + archSign * archDist;
+        } else {
+          const sideSign = occ > 0 ? (occ % 2 === 0 ? 1 : -1) : rIdx % 2 === 0 ? 1 : -1;
+          const bend = sideSign * (occ > 0 ? 34 + Math.floor(occ / 2) * 24 : Math.min(34, dist * 0.14));
+          cx = (srcPos.x + tgtPos.x) / 2 + cnx * bend;
+          cy = (srcPos.y + tgtPos.y) / 2 + cny * bend;
+        }
+
+        const sPt = clipBorder(srcPos, { x: cx, y: cy }, 2);
+        const ePt = clipBorder(tgtPos, { x: cx, y: cy }, 6);
+        const lx = 0.25 * sPt.x + 0.5 * cx + 0.25 * ePt.x;
+        const ly = 0.25 * sPt.y + 0.5 * cy + 0.25 * ePt.y;
+        const meta = REPORT_RELATION_META[rel.relation] ?? REPORT_RELATION_META.associated_with;
+        const relLabel = lang === 'id' ? meta.id : meta.en;
+        const pillW = Math.max(88, Math.round(relLabel.length * 6.0 + 18));
+        const strokeWidth = rel.strength === 'high' ? 2.6 : rel.strength === 'low' ? 1.5 : 2;
+
+        return { rel, sPt, ePt, cx, cy, lx, ly, meta, relLabel, pillW, strokeWidth };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    let vbX = 0;
+    let vbY = 0;
+    let vbW = targetW;
+    let vbH = targetH;
+    if (displayNetworkCodes.length > 0) {
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
       let maxY = -Infinity;
-      for (const pt of pts) {
-        if (pt.x < minX) minX = pt.x;
-        if (pt.x > maxX) maxX = pt.x;
-        if (pt.y < minY) minY = pt.y;
-        if (pt.y > maxY) maxY = pt.y;
+      for (const c of displayNetworkCodes) {
+        const pt = nodePositions[c.id];
+        if (!pt) continue;
+        minX = Math.min(minX, pt.x - 96);
+        maxX = Math.max(maxX, pt.x + 96);
+        minY = Math.min(minY, pt.y - 30);
+        maxY = Math.max(maxY, pt.y + 30);
       }
-      const padX = 145;
-      const padY = 95;
-      const vbX = Math.floor(minX - padX);
-      const vbY = Math.floor(minY - padY);
-      const vbW = Math.max(640, Math.ceil(maxX - minX + padX * 2));
-      const vbH = Math.max(380, Math.ceil(maxY - minY + padY * 2));
-      networkViewBox = `${vbX} ${vbY} ${vbW} ${vbH}`;
+      for (const ed of networkEdges) {
+        minX = Math.min(minX, ed.cx - 24, ed.lx - ed.pillW / 2 - 12);
+        maxX = Math.max(maxX, ed.cx + 24, ed.lx + ed.pillW / 2 + 12);
+        minY = Math.min(minY, ed.cy - 20, ed.ly - 18);
+        maxY = Math.max(maxY, ed.cy + 20, ed.ly + 18);
+      }
+      if (Number.isFinite(minX)) {
+        const margin = 32;
+        vbX = Math.floor(minX - margin);
+        vbY = Math.floor(minY - margin);
+        vbW = Math.max(520, Math.ceil(maxX - minX + margin * 2));
+        vbH = Math.max(300, Math.ceil(maxY - minY + margin * 2));
+      }
     }
+
     const maxWordCount = Math.max(1, wordStats.items[0]?.count ?? 1);
     const maxCodeCount = Math.max(1, codeFreqs[0]?.count ?? 1);
     const maxCoOffDiag = Math.max(
@@ -821,15 +924,19 @@ export const ReportWorkspace: React.FC<Props> = ({
       codeFreqs,
       coOccurrence,
       groupMatrix,
+      displayNetworkCodes,
+      isolatedCodesCount,
       nodePositions,
-      networkViewBox,
+      networkEdges,
+      networkBounds: { vbX, vbY, vbW, vbH },
+      networkViewBox: `${vbX} ${vbY} ${vbW} ${vbH}`,
       maxWordCount,
       maxCodeCount,
       maxCoOffDiag,
       maxGroupCell,
       hasVisual,
     };
-  }, [project.qualitative]);
+  }, [project.qualitative, lang, reportNetworkAutoLayout, includeIsolatedInReportNet]);
 
   const handleCopy = async () => {
     try {
@@ -1491,7 +1598,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                       data-testid="report-network-snapshot"
                       className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4 space-y-4"
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
                           <Network className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
                           <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">
@@ -1500,143 +1607,159 @@ export const ReportWorkspace: React.FC<Props> = ({
                               : 'Conceptual Network Map & Relations'}
                           </h3>
                         </div>
-                        <span className="text-[10px] text-slate-500 tabular-nums">
-                          {project.qualitative.relations.length} relasi logis
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          {visualData.isolatedCodesCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setIncludeIsolatedInReportNet((v) => !v)}
+                              className="px-2 py-0.5 rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-stone-100"
+                            >
+                              {includeIsolatedInReportNet
+                                ? 'Hanya Node Berelasi'
+                                : `+ ${visualData.isolatedCodesCount} Kode Lain`}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setReportNetworkAutoLayout((v) => !v)}
+                            className="px-2 py-0.5 rounded border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 text-[#0F766E] dark:text-teal-300 font-semibold hover:bg-teal-50"
+                          >
+                            {reportNetworkAutoLayout ? 'Tata Letak: Rapi Otomatis' : 'Tata Letak: Sesuai Kanvas'}
+                          </button>
+                          <span className="text-slate-500 tabular-nums pl-1">
+                            {project.qualitative.relations.length} relasi
+                          </span>
+                        </div>
                       </div>
 
-                      <div className="w-full rounded-lg border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden p-2">
+                      <div className="w-full rounded-lg border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden p-3">
                         <svg
                           viewBox={visualData.networkViewBox}
                           preserveAspectRatio="xMidYMid meet"
-                          className="w-full max-h-[460px] h-auto block"
+                          style={{
+                            aspectRatio: `${visualData.networkBounds.vbW} / ${visualData.networkBounds.vbH}`,
+                          }}
+                          className="w-full max-h-[520px] block mx-auto"
                         >
                           <defs>
+                            <pattern id="repDotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+                              <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.45" />
+                            </pattern>
                             {Object.entries(REPORT_RELATION_META).map(([k, meta]) => (
                               <marker
                                 key={k}
                                 id={`rep-arrow-${k}`}
                                 viewBox="0 0 10 10"
-                                refX="9"
+                                refX="8"
                                 refY="5"
                                 markerWidth="6"
                                 markerHeight="6"
-                                orient="auto-start-reverse"
+                                orient="auto"
                               >
-                                <path d="M 0 1 L 10 5 L 0 9 z" fill={meta.color} />
+                                <path d="M 0 1 L 9 5 L 0 9 z" fill={meta.color} />
                               </marker>
                             ))}
                           </defs>
-                          {project.qualitative.relations.map((rel, rIdx) => {
-                            const srcPos = visualData.nodePositions[rel.sourceCodeId];
-                            const tgtPos = visualData.nodePositions[rel.targetCodeId];
-                            if (!srcPos || !tgtPos) return null;
-                            const meta =
-                              REPORT_RELATION_META[rel.relation] ?? REPORT_RELATION_META.associated_with;
-                            const dx = tgtPos.x - srcPos.x;
-                            const dy = tgtPos.y - srcPos.y;
-                            const dist = Math.max(1, Math.hypot(dx, dy));
-                            const nx = -dy / dist;
-                            const ny = dx / dist;
-                            const isTightHorizontal = Math.abs(dy) < 36 && dist < 290;
-                            let cx: number;
-                            let cy: number;
-                            if (isTightHorizontal) {
-                              const midY = (srcPos.y + tgtPos.y) / 2;
-                              const archUp = midY > 110;
-                              const archDist = 72 + (rIdx % 2) * 22;
-                              cx = (srcPos.x + tgtPos.x) / 2;
-                              cy = archUp ? midY - archDist : midY + archDist;
-                            } else {
-                              const bend = (rIdx % 2 === 0 ? 1 : -1) * Math.min(34, dist * 0.14);
-                              cx = (srcPos.x + tgtPos.x) / 2 + nx * bend;
-                              cy = (srcPos.y + tgtPos.y) / 2 + ny * bend;
-                            }
-                            const clipBorder = (
-                              from: { x: number; y: number },
-                              toward: { x: number; y: number },
-                              pad: number
-                            ) => {
-                              const vx = toward.x - from.x;
-                              const vy = toward.y - from.y;
-                              const sx = vx !== 0 ? (82 + pad) / Math.abs(vx) : Infinity;
-                              const sy = vy !== 0 ? (21 + pad) / Math.abs(vy) : Infinity;
-                              const t = Math.min(1, Math.min(sx, sy));
-                              return { x: from.x + vx * t, y: from.y + vy * t };
-                            };
-                            const sPt = clipBorder(srcPos, { x: cx, y: cy }, 2);
-                            const ePt = clipBorder(tgtPos, { x: cx, y: cy }, 5);
-                            const lx = 0.25 * sPt.x + 0.5 * cx + 0.25 * ePt.x;
-                            const ly = 0.25 * sPt.y + 0.5 * cy + 0.25 * ePt.y;
-                            const strokeWidth =
-                              rel.strength === 'high' ? 2.6 : rel.strength === 'low' ? 1.5 : 2;
-                            const relLabel = lang === 'id' ? meta.id : meta.en;
-                            const pillW = Math.max(84, Math.round(relLabel.length * 5.8 + 16));
-                            return (
-                              <g key={rel.id}>
-                                <path
-                                  d={`M ${sPt.x.toFixed(1)} ${sPt.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ePt.x.toFixed(1)} ${ePt.y.toFixed(1)}`}
-                                  fill="none"
-                                  stroke={meta.color}
-                                  strokeWidth={strokeWidth}
-                                  strokeDasharray={rel.relation === 'associated_with' ? '5 3' : undefined}
-                                  markerEnd={`url(#rep-arrow-${rel.relation})`}
-                                  opacity={0.9}
-                                />
-                                <rect
-                                  x={lx - pillW / 2}
-                                  y={ly - 9.5}
-                                  width={pillW}
-                                  height={19}
-                                  rx={5}
-                                  fill="#ffffff"
-                                  stroke={meta.color}
-                                  strokeWidth={1}
-                                />
-                                <text
-                                  x={lx}
-                                  y={ly + 3.5}
-                                  textAnchor="middle"
-                                  fontSize={9}
-                                  fontWeight={700}
-                                  fill={meta.color}
-                                >
-                                  {relLabel}
-                                </text>
-                              </g>
-                            );
-                          })}
-                          {project.qualitative.codes.map((code) => {
+                          <rect
+                            x={visualData.networkBounds.vbX}
+                            y={visualData.networkBounds.vbY}
+                            width={visualData.networkBounds.vbW}
+                            height={visualData.networkBounds.vbH}
+                            fill="url(#repDotGrid)"
+                          />
+                          {visualData.networkEdges.map((ed) => (
+                            <g key={ed.rel.id}>
+                              <path
+                                d={`M ${ed.sPt.x.toFixed(1)} ${ed.sPt.y.toFixed(1)} Q ${ed.cx.toFixed(1)} ${ed.cy.toFixed(1)} ${ed.ePt.x.toFixed(1)} ${ed.ePt.y.toFixed(1)}`}
+                                fill="none"
+                                stroke={ed.meta.color}
+                                strokeWidth={ed.strokeWidth}
+                                strokeDasharray={ed.rel.relation === 'associated_with' ? '5 3' : undefined}
+                                markerEnd={`url(#rep-arrow-${ed.rel.relation})`}
+                                opacity={0.9}
+                              />
+                              <rect
+                                x={ed.lx - ed.pillW / 2}
+                                y={ed.ly - 10}
+                                width={ed.pillW}
+                                height={20}
+                                rx={5}
+                                fill="#ffffff"
+                                stroke={ed.meta.color}
+                                strokeWidth={1.1}
+                              />
+                              <text
+                                x={ed.lx}
+                                y={ed.ly + 3.5}
+                                textAnchor="middle"
+                                fontSize={9.5}
+                                fontWeight={700}
+                                fill={ed.meta.color}
+                              >
+                                {ed.relLabel}
+                              </text>
+                            </g>
+                          ))}
+                          {visualData.displayNetworkCodes.map((code) => {
                             const pos = visualData.nodePositions[code.id];
                             if (!pos) return null;
                             const freq =
                               visualData.codeFreqs.find((f) => f.code.id === code.id)?.count ?? 0;
-                            const label =
-                              code.name.length > 18 ? `${code.name.slice(0, 17)}…` : code.name;
+                            const words = code.name.trim().split(/\s+/);
+                            let line1 = code.name;
+                            let line2 = '';
+                            if (code.name.length > 18 && words.length > 1) {
+                              let acc = '';
+                              for (let wi = 0; wi < words.length; wi++) {
+                                const next = acc ? `${acc} ${words[wi]}` : words[wi];
+                                if (next.length <= 18 || !acc) acc = next;
+                                else {
+                                  line2 = words.slice(wi).join(' ');
+                                  break;
+                                }
+                              }
+                              line1 = acc;
+                              if (line2.length > 18) line2 = `${line2.slice(0, 17)}…`;
+                            } else if (line1.length > 19) {
+                              line1 = `${line1.slice(0, 18)}…`;
+                            }
                             return (
-                              <g key={code.id} transform={`translate(${pos.x - 82}, ${pos.y - 21})`}>
+                              <g key={code.id} transform={`translate(${pos.x - 88}, ${pos.y - 24})`}>
                                 <rect
-                                  width={164}
-                                  height={42}
+                                  width={176}
+                                  height={48}
                                   rx={9}
                                   fill="#ffffff"
                                   stroke={code.color}
                                   strokeWidth={2}
                                 />
-                                <rect x={5} y={7} width={5} height={28} rx={2.5} fill={code.color} />
+                                <rect x={6} y={8} width={5} height={32} rx={2.5} fill={code.color} />
+                                {line2 ? (
+                                  <>
+                                    <text x={17} y={20} fontSize={10} fontWeight={700} fill="#0F172A">
+                                      {line1}
+                                    </text>
+                                    <text x={17} y={33} fontSize={9.5} fontWeight={700} fill="#0F172A">
+                                      {line2}
+                                    </text>
+                                  </>
+                                ) : (
+                                  <text x={17} y={27.5} fontSize={10.5} fontWeight={700} fill="#0F172A">
+                                    {line1}
+                                  </text>
+                                )}
+                                <rect
+                                  x={140}
+                                  y={15}
+                                  width={29}
+                                  height={18}
+                                  rx={5}
+                                  fill={`${code.color}1E`}
+                                />
                                 <text
-                                  x={16}
-                                  y={25}
-                                  fontSize={10.5}
-                                  fontWeight={700}
-                                  fill="#0F172A"
-                                >
-                                  {label}
-                                </text>
-                                <text
-                                  x={155}
-                                  y={25}
-                                  textAnchor="end"
+                                  x={154.5}
+                                  y={27.5}
+                                  textAnchor="middle"
                                   fontSize={9.5}
                                   fontWeight={700}
                                   fill={code.color}
