@@ -122,11 +122,21 @@ export function buildQualitativeGeminiRequest(
     if (!existingCodes || existingCodes.length < 2) {
       return { error: 'Minimal perlu 2 kode untuk membangun relasi network.' };
     }
+    const codebookFormatted =
+      codebookDetails && codebookDetails.length > 0
+        ? codebookDetails
+            .map(
+              (c, i) =>
+                `${i + 1}. ${c.name}${c.parentName ? ` [Induk: ${c.parentName}]` : ''}${c.definition ? ` — Definisi: ${c.definition}` : ''}`
+            )
+            .join('\n')
+        : existingCodes.map((c, i) => `${i + 1}. ${c}`).join('\n');
+
     return {
       request: {
         contents: [
           studyTitle?.trim() ? `Judul Penelitian: "${studyTitle.trim()}"` : '',
-          `Daftar Kode dalam Codebook:\n${existingCodes.map((c, i) => `${i + 1}. ${c}`).join('\n')}`,
+          `Daftar Kode dalam Codebook:\n${codebookFormatted}`,
           codeStatsSummary?.trim()
             ? `Statistik Frekuensi (Groundedness) & Co-occurrence Kode:\n${codeStatsSummary.slice(0, 8000)}`
             : '',
@@ -137,23 +147,24 @@ export function buildQualitativeGeminiRequest(
             ? `Ringkasan Kutipan Terkode:\n${quotationsSummary.slice(0, 14000)}`
             : '',
           `ATURAN LOGIKA PENYUSUNAN NETWORK KONSEPTUAL:
-1. Perhatikan frekuensi kemunculan kode, definisi Codebook, dan pola kemunculan bersama (co-occurrence) serta isi kutipan. Kode dengan frekuensi tinggi yang bersifat akar penyebab atau pendorong utama cenderung menjadi sumber (sourceCodeName) yang mengarah ke kode dampak, atau menjadi pusat yang dipengaruhi faktor pendukung/penghambat.
-2. Pilih jenis "relation" yang paling tepat secara logika riset dari 7 opsi berikut:
-   - "causes" = berdampak langsung / menyebabkan terjadinya target
-   - "influences" = berpengaruh pada / membentuk dinamika target
-   - "mitigates" = meringankan / meredam / mengurangi dampak hambatan target
-   - "supports" = memperkuat / mendukung keberadaan target
-   - "contradicts" = menghambat / bertentangan dengan target
-   - "is_part_of" = merupakan bagian atau sub-tema dari target
-   - "associated_with" = berkorelasi / muncul bersama tanpa arah sebab-akibat tegas
-3. Isi "strength" dengan "high", "medium", atau "low" berdasarkan seberapa kuat bukti kutipan & frekuensinya.
-4. Isi "rationale" (1 kalimat Bahasa Indonesia yang jelas) yang menjelaskan logika mengapa kode sumber berhubungan demikian dengan kode tujuan.
-5. Gunakan NAMA KODE PERSIS dari daftar Codebook di atas (maksimal 14 relasi paling bermakna & non-redundan).`,
+1. Perhatikan frekuensi kemunculan kode, definisi Codebook, hierarki induk-anak, dan pola co-occurrence serta isi kutipan. Akar penyebab/pemicu mengarah ke dampak; faktor pendukung meringankan hambatan atau memperkuat hasil.
+2. Pilih jenis "relation" yang paling tepat & BERVARIASI secara logika riset dari tepat 7 nilai enum berikut:
+   - "causes" = pemicu/penyebab yang berdampak langsung terjadinya target (mis. jarak jauh causes keterlambatan)
+   - "mitigates" = solusi/dukungan yang meringankan atau meredam hambatan target (mis. bantuan kader mitigates beban biaya)
+   - "supports" = faktor positif yang memperkuat/mendorong target (mis. kepercayaan warga supports kepatuhan)
+   - "contradicts" = menghambat, melemahkan, atau bertentangan secara makna dengan target (mis. stigma contradicts partisipasi)
+   - "is_part_of" = sub-tema yang merupakan bagian dari kategori induk target
+   - "associated_with" = muncul beriringan / berkorelasi tanpa arah kausal sepihak
+   - "influences" = berpengaruh membentuk dinamika target secara umum (HANYA pakai bila 6 tipe spesifik di atas kurang tepat!)
+3. DILARANG KERAS memakai "influences" untuk semua relasi! Analisis perbedaan peran tiap pasangan kode sehingga jaringan mencerminkan relasi spesifik (causes, mitigates, supports, contradicts, is_part_of, associated_with, influences).
+4. Isi "strength" dengan "high", "medium", atau "low" berdasarkan bukti kutipan & frekuensinya.
+5. Isi "rationale" (1 kalimat Bahasa Indonesia yang jelas) yang menjelaskan bukti logika hubungan kedua kode tersebut.
+6. Gunakan NAMA KODE PERSIS dari daftar Codebook di atas (maksimal 14 relasi paling bermakna & non-redundan membentuk struktur network yang rapi, hindari spaghetti graph yang semua node saling terhubung).`,
         ]
           .filter(Boolean)
           .join('\n\n'),
         systemInstruction:
-          'Anda adalah peneliti kualitatif senior ahli axial coding & pemodelan kausal. Bangun jaringan relasi antar-kode berbasis logika bukti, frekuensi groundedness, dan arah sebab-akibat/mitigasi yang akurat.',
+          'Anda adalah peneliti kualitatif senior ahli axial coding & pemodelan kausal (ATLAS.ti/NVivo). Bangun jaringan relasi antar-kode yang tajam, terstruktur (tidak penuh garis bertumpuk), dan menggunakan variasi tipe relasi logis yang akurat sesuai bukti.',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -164,8 +175,22 @@ export function buildQualitativeGeminiRequest(
                 properties: {
                   sourceCodeName: { type: Type.STRING },
                   targetCodeName: { type: Type.STRING },
-                  relation: { type: Type.STRING },
-                  strength: { type: Type.STRING },
+                  relation: {
+                    type: Type.STRING,
+                    enum: [
+                      'causes',
+                      'influences',
+                      'mitigates',
+                      'supports',
+                      'contradicts',
+                      'is_part_of',
+                      'associated_with',
+                    ],
+                  },
+                  strength: {
+                    type: Type.STRING,
+                    enum: ['high', 'medium', 'low'],
+                  },
                   rationale: { type: Type.STRING },
                 },
                 required: ['sourceCodeName', 'targetCodeName', 'relation', 'strength', 'rationale'],

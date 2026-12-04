@@ -122,6 +122,10 @@ test('buildQualitativeGeminiRequest builds logic-driven build_network prompt wit
     action: 'build_network',
     studyTitle: 'Studi Layanan Kesehatan',
     existingCodes: ['Hambatan Biaya', 'Dukungan Kader'],
+    codebookDetails: [
+      { name: 'Hambatan Biaya', definition: 'Kendala ongkos ke puskesmas' },
+      { name: 'Dukungan Kader', definition: 'Pendampingan kader desa' },
+    ],
     codeStatsSummary: '- "Hambatan Biaya" (frekuensi: 5 kutipan)\n- "Dukungan Kader" (frekuensi: 3 kutipan)',
     documentGroupsSummary: 'Perempuan: 4 vs Laki-laki: 4',
     quotationsSummary: '[Wawancara 01] "Kader membantu mengurangi beban biaya warga"',
@@ -130,7 +134,11 @@ test('buildQualitativeGeminiRequest builds logic-driven build_network prompt wit
   assert.ok(netReq.request?.contents.includes('influences'));
   assert.ok(netReq.request?.contents.includes('mitigates'));
   assert.ok(netReq.request?.contents.includes('Hambatan Biaya'));
+  assert.ok(netReq.request?.contents.includes('Kendala ongkos ke puskesmas'));
   assert.ok(netReq.request?.contents.includes('Perempuan: 4'));
+  const schemaProps = netReq.request?.responseSchema?.properties?.relations?.items?.properties as Record<string, { enum?: string[] }> | undefined;
+  assert.ok(schemaProps?.relation?.enum?.includes('mitigates'));
+  assert.ok(schemaProps?.relation?.enum?.includes('contradicts'));
 });
 
 

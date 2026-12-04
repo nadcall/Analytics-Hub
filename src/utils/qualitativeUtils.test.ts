@@ -266,6 +266,25 @@ test('computeAutoNetworkLayout and inferLocalCodeRelations generate valid positi
       (r) => r.relation === 'mitigates' && r.sourceCodeId === 's1' && r.targetCodeId === 'b1'
     )
   );
+
+  // Verify relation-aware wide layout places source -> target left-to-right without overlaps
+  const wideLayout = computeAutoNetworkLayout(
+    hierCodes,
+    inferred.relations,
+    { width: 1280, height: 820, paddingX: 120, paddingY: 70 }
+  );
+  assert.equal(Object.keys(wideLayout).length, 5);
+  const widePts = Object.values(wideLayout);
+  for (let i = 0; i < widePts.length; i++) {
+    assert.ok(widePts[i].x >= 110 && widePts[i].x <= 1170);
+    assert.ok(widePts[i].y >= 60 && widePts[i].y <= 760);
+    for (let j = i + 1; j < widePts.length; j++) {
+      const overlaps =
+        Math.abs(widePts[i].x - widePts[j].x) < 190 &&
+        Math.abs(widePts[i].y - widePts[j].y) < 68;
+      assert.equal(overlaps, false, `Wide layout nodes overlap: ${i} vs ${j}`);
+    }
+  }
 });
 
 test('buildLocalResearchReportDraft and exportResearchReportToDocxBytes include word count, matrices & causal relations', async () => {

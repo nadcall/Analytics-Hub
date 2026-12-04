@@ -23,6 +23,13 @@ import {
   Layers,
   ArrowRight,
   Edit3,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  GripVertical,
+  EyeOff,
+  Palette,
+  BarChart3,
 } from 'lucide-react';
 import {
   Language,
@@ -44,6 +51,7 @@ import {
   computeCodeCoOccurrence,
   computeCodeFrequencies,
   computeCodePairLinkage,
+  computeWordFrequencies,
   exportCodebookToXlsxBytes,
   exportQualitativeToDocxBytes,
   extractTextFromUploadedDocument,
@@ -64,7 +72,38 @@ interface Props {
   onNavigateModule?: (m: WorkspaceModule) => void;
 }
 
-type QualTab = 'reader' | 'network' | 'queries' | 'memos';
+type QualTab = 'reader' | 'network' | 'hierarchy' | 'queries' | 'memos';
+
+const NETWORK_CANVAS_W = 1280;
+const NETWORK_CANVAS_H = 820;
+const NETWORK_LAYOUT_BOUNDS = {
+  width: NETWORK_CANVAS_W,
+  height: NETWORK_CANVAS_H,
+  paddingX: 120,
+  paddingY: 70,
+};
+
+function normalizeAiRelationType(raw: string | undefined): QualRelationType {
+  const s = (raw ?? '').trim().toLowerCase();
+  if (
+    s === 'causes' ||
+    s === 'influences' ||
+    s === 'mitigates' ||
+    s === 'supports' ||
+    s === 'contradicts' ||
+    s === 'is_part_of' ||
+    s === 'associated_with'
+  ) {
+    return s;
+  }
+  if (/caus|sebab|akibat|dampak|picu|trigger/.test(s)) return 'causes';
+  if (/mitigat|ringan|redam|kurang|atas/.test(s)) return 'mitigates';
+  if (/support|dukung|kuat|dorong/.test(s)) return 'supports';
+  if (/contradict|hambat|tentang|kontras|lemah/.test(s)) return 'contradicts';
+  if (/part|bagian|sub/.test(s)) return 'is_part_of';
+  if (/influen|pengaruh|bentuk/.test(s)) return 'influences';
+  return 'associated_with';
+}
 
 interface GeminiSuggestion {
   documentId: string;
@@ -193,16 +232,40 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [editingQuoteComment, setEditingQuoteComment] = useState('');
   const [isEditingQuoteComment, setIsEditingQuoteComment] = useState(false);
 
-  // Network View drag & relation builder
+  // Network View drag, zoom/pan, drop & connector builder
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragMovedRef = useRef(false);
+  const panAnchorRef = useRef<{
+    clientX: number;
+    clientY: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
   const [draggingCodeId, setDraggingCodeId] = useState<string | null>(null);
+  const [draggingFromCodebookId, setDraggingFromCodebookId] = useState<string | null>(null);
+  const [isNetworkDropOver, setIsNetworkDropOver] = useState(false);
+  const [networkZoom, setNetworkZoom] = useState<number>(1);
+  const [networkPan, setNetworkPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanningNetwork, setIsPanningNetwork] = useState(false);
+  const [hiddenNetworkCodeIds, setHiddenNetworkCodeIds] = useState<string[]>([]);
+  const [connectingLine, setConnectingLine] = useState<{
+    sourceCodeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [hoveredConnectTargetId, setHoveredConnectTargetId] = useState<string | null>(null);
+  const [pendingQuickRelation, setPendingQuickRelation] = useState<{
+    sourceId: string;
+    targetId: string;
+  } | null>(null);
+  const [quickRelReason, setQuickRelReason] = useState('');
+
   const [selectedNetworkCodeId, setSelectedNetworkCodeId] = useState<string | null>(null);
   const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null);
   const [showManualRelForm, setShowManualRelForm] = useState(false);
   const [relSourceId, setRelSourceId] = useState<string>('');
   const [relTargetId, setRelTargetId] = useState<string>('');
-  const [relType, setRelType] = useState<QualRelationType>('influences');
+  const [relType, setRelType] = useState<QualRelationType>('causes');
   const [relReasonInput, setRelReasonInput] = useState<string>('');
   const [relStrengthInput, setRelStrengthInput] = useState<'high' | 'medium' | 'low'>('medium');
 
@@ -215,12 +278,15 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [groupDescInput, setGroupDescInput] = useState('');
   const [groupDocIdsInput, setGroupDocIdsInput] = useState<string[]>([]);
 
-  // Matrix & Code Pair Linkage Explorer
+  // Matrix, Charts & Hierarchy Explorer
   const [matrixViewMode, setMatrixViewMode] = useState<'code_x_code' | 'code_x_group' | 'code_x_doc'>('code_x_code');
   const [matrixShowPct, setMatrixShowPct] = useState(false);
+  const [chartType, setChartType] = useState<'bar_h' | 'bar_v' | 'donut' | 'group_compare'>('bar_h');
+  const [chartMetric, setChartMetric] = useState<'code_freq' | 'doc_quotes' | 'word_top'>('code_freq');
+  const [hierarchySearch, setHierarchySearch] = useState('');
   const [pairCodeAId, setPairCodeAId] = useState<string>('');
   const [pairCodeBId, setPairCodeBId] = useState<string>('');
-  const [pairLinkRelType, setPairLinkRelType] = useState<QualRelationType>('influences');
+  const [pairLinkRelType, setPairLinkRelType] = useState<QualRelationType>('supports');
   const [pairLinkReason, setPairLinkReason] = useState('');
 
   // Query search
@@ -639,37 +705,201 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     return nodes;
   }, [activeDoc, docQuotations, qualitative.codes, focusedQuoteId]);
 
-  // Network positions helper
+  // Network positions helper (relation-aware spacious default + zoom/pan coordinate helpers)
+  const fallbackAutoPositions = useMemo(
+    () =>
+      computeAutoNetworkLayout(
+        qualitative.codes,
+        qualitative.relations,
+        NETWORK_LAYOUT_BOUNDS
+      ),
+    [qualitative.codes, qualitative.relations]
+  );
+
   const nodePositions = useMemo(() => {
     const existing = qualitative.nodePositions ?? {};
     const out: Record<string, { x: number; y: number }> = {};
-    qualitative.codes.forEach((c, idx) => {
+    qualitative.codes.forEach((c) => {
       if (existing[c.id]) {
         out[c.id] = existing[c.id];
+      } else if (fallbackAutoPositions[c.id]) {
+        out[c.id] = fallbackAutoPositions[c.id];
       } else {
-        const angle = (idx / Math.max(1, qualitative.codes.length)) * Math.PI * 2;
-        out[c.id] = {
-          x: Math.round(320 + 180 * Math.cos(angle)),
-          y: Math.round(190 + 120 * Math.sin(angle)),
-        };
+        out[c.id] = { x: NETWORK_CANVAS_W / 2, y: NETWORK_CANVAS_H / 2 };
       }
     });
     return out;
-  }, [qualitative.codes, qualitative.nodePositions]);
+  }, [qualitative.codes, qualitative.nodePositions, fallbackAutoPositions]);
+
+  const hiddenNetworkSet = useMemo(() => new Set(hiddenNetworkCodeIds), [hiddenNetworkCodeIds]);
+  const visibleNetworkCodes = useMemo(
+    () => qualitative.codes.filter((c) => !hiddenNetworkSet.has(c.id)),
+    [qualitative.codes, hiddenNetworkSet]
+  );
+
+  const clientToSvgCoords = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: NETWORK_CANVAS_W / 2, y: NETWORK_CANVAS_H / 2 };
+    const rect = svg.getBoundingClientRect();
+    const scale =
+      Math.min(rect.width / NETWORK_CANVAS_W, rect.height / NETWORK_CANVAS_H) || 1;
+    const renderedW = NETWORK_CANVAS_W * scale;
+    const renderedH = NETWORK_CANVAS_H * scale;
+    const offsetX = rect.left + (rect.width - renderedW) / 2;
+    const offsetY = rect.top + (rect.height - renderedH) / 2;
+    return {
+      x: (clientX - offsetX) / scale,
+      y: (clientY - offsetY) / scale,
+    };
+  };
+
+  const clientToWorldCoords = (clientX: number, clientY: number) => {
+    const svgPt = clientToSvgCoords(clientX, clientY);
+    return {
+      x: (svgPt.x - networkPan.x) / networkZoom,
+      y: (svgPt.y - networkPan.y) / networkZoom,
+    };
+  };
+
+  const applyNetworkZoom = (nextZoomRaw: number, focalSvg?: { x: number; y: number }) => {
+    const clamped = Math.max(0.35, Math.min(2.2, Number(nextZoomRaw.toFixed(2))));
+    const fx = focalSvg?.x ?? NETWORK_CANVAS_W / 2;
+    const fy = focalSvg?.y ?? NETWORK_CANVAS_H / 2;
+    const worldX = (fx - networkPan.x) / networkZoom;
+    const worldY = (fy - networkPan.y) / networkZoom;
+    setNetworkZoom(clamped);
+    setNetworkPan({
+      x: fx - worldX * clamped,
+      y: fy - worldY * clamped,
+    });
+  };
+
+  const handleResetNetworkViewport = () => {
+    setNetworkZoom(1);
+    setNetworkPan({ x: 0, y: 0 });
+  };
 
   const handleNetworkMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!draggingCodeId || !svgRef.current) return;
-    dragMovedRef.current = true;
-    const rect = svgRef.current.getBoundingClientRect();
-    const x = Math.max(84, Math.min(556, ((e.clientX - rect.left) / rect.width) * 640));
-    const y = Math.max(28, Math.min(352, ((e.clientY - rect.top) / rect.height) * 380));
+    if (connectingLine) {
+      const world = clientToWorldCoords(e.clientX, e.clientY);
+      setConnectingLine((prev) => (prev ? { ...prev, x: world.x, y: world.y } : null));
+      const hitTarget = visibleNetworkCodes.find((c) => {
+        if (c.id === connectingLine.sourceCodeId) return false;
+        const p = nodePositions[c.id];
+        if (!p) return false;
+        return Math.abs(world.x - p.x) <= 92 && Math.abs(world.y - p.y) <= 30;
+      });
+      setHoveredConnectTargetId(hitTarget?.id ?? null);
+      return;
+    }
+
+    if (draggingCodeId) {
+      dragMovedRef.current = true;
+      const world = clientToWorldCoords(e.clientX, e.clientY);
+      const x = Math.max(-420, Math.min(NETWORK_CANVAS_W + 420, world.x));
+      const y = Math.max(-280, Math.min(NETWORK_CANVAS_H + 280, world.y));
+      onUpdateQualitative({
+        ...qualitative,
+        nodePositions: {
+          ...nodePositions,
+          [draggingCodeId]: { x: Math.round(x), y: Math.round(y) },
+        },
+      });
+      return;
+    }
+
+    if (isPanningNetwork && panAnchorRef.current && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      const scale =
+        Math.min(rect.width / NETWORK_CANVAS_W, rect.height / NETWORK_CANVAS_H) || 1;
+      const dx = (e.clientX - panAnchorRef.current.clientX) / scale;
+      const dy = (e.clientY - panAnchorRef.current.clientY) / scale;
+      if (Math.hypot(dx, dy) > 2) dragMovedRef.current = true;
+      setNetworkPan({
+        x: panAnchorRef.current.panX + dx,
+        y: panAnchorRef.current.panY + dy,
+      });
+    }
+  };
+
+  const handleNetworkMouseUp = () => {
+    if (connectingLine) {
+      if (
+        hoveredConnectTargetId &&
+        hoveredConnectTargetId !== connectingLine.sourceCodeId
+      ) {
+        setPendingQuickRelation({
+          sourceId: connectingLine.sourceCodeId,
+          targetId: hoveredConnectTargetId,
+        });
+        setQuickRelReason('');
+      }
+      setConnectingLine(null);
+      setHoveredConnectTargetId(null);
+    }
+    setDraggingCodeId(null);
+    setIsPanningNetwork(false);
+    panAnchorRef.current = null;
+  };
+
+  const handleNetworkCanvasDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsNetworkDropOver(false);
+    const codeId =
+      e.dataTransfer.getData('application/x-qual-code-id') ||
+      e.dataTransfer.getData('text/plain') ||
+      draggingFromCodebookId;
+    setDraggingFromCodebookId(null);
+    if (!codeId || !qualitative.codes.some((c) => c.id === codeId)) return;
+
+    const world = clientToWorldCoords(e.clientX, e.clientY);
+    const x = Math.round(Math.max(-360, Math.min(NETWORK_CANVAS_W + 360, world.x)));
+    const y = Math.round(Math.max(-220, Math.min(NETWORK_CANVAS_H + 220, world.y)));
+
+    setHiddenNetworkCodeIds((prev) => prev.filter((id) => id !== codeId));
     onUpdateQualitative({
       ...qualitative,
       nodePositions: {
         ...nodePositions,
-        [draggingCodeId]: { x: Math.round(x), y: Math.round(y) },
+        [codeId]: { x, y },
       },
     });
+    setSelectedRelationId(null);
+    setSelectedNetworkCodeId(codeId);
+  };
+
+  const handleUpdateCodeColor = (codeId: string, nextColor: string) => {
+    onUpdateQualitative({
+      ...qualitative,
+      codes: qualitative.codes.map((c) =>
+        c.id === codeId ? { ...c, color: nextColor } : c
+      ),
+    });
+  };
+
+  const handleCreateQuickRelation = (
+    sourceId: string,
+    targetId: string,
+    relation: QualRelationType,
+    reason?: string
+  ) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const rel: QualCodeRelation = {
+      id: `rel_manual_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      sourceCodeId: sourceId,
+      targetCodeId: targetId,
+      relation,
+      reason: reason?.trim() || undefined,
+      strength: 'medium',
+    };
+    onUpdateQualitative({
+      ...qualitative,
+      relations: [...qualitative.relations, rel],
+    });
+    setPendingQuickRelation(null);
+    setQuickRelReason('');
+    setSelectedNetworkCodeId(null);
+    setSelectedRelationId(rel.id);
   };
 
   const handleAddAiKeywords = () => {
@@ -1004,6 +1234,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           transcriptText: activeDoc?.content ?? '',
           documentTitle: activeDoc?.title ?? '',
           existingCodes: qualitative.codes.map((c) => c.name),
+          codebookDetails:
+            action === 'build_network' ? buildCodebookDetails(qualitative.codes) : undefined,
           codeStatsSummary:
             action === 'build_network' ? buildCodeStatsSummaryForAi(qualitative) : undefined,
           documentGroupsSummary:
@@ -1103,23 +1335,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           rationale?: string;
         }[] = data.relations ?? [];
         const nextRels = [...qualitative.relations];
-        const validRels = new Set<QualRelationType>([
-          'causes',
-          'influences',
-          'mitigates',
-          'supports',
-          'contradicts',
-          'is_part_of',
-          'associated_with',
-        ]);
         let added = 0;
         for (const r of aiRels) {
           const src = matchCodebookEntry(r.sourceCodeName ?? '', qualitative.codes);
           const tgt = matchCodebookEntry(r.targetCodeName ?? '', qualitative.codes);
           if (!src || !tgt || src.id === tgt.id) continue;
-          const relTypeVal: QualRelationType = validRels.has(r.relation as QualRelationType)
-            ? (r.relation as QualRelationType)
-            : 'influences';
+          const relTypeVal = normalizeAiRelationType(r.relation);
           const strengthVal: 'high' | 'medium' | 'low' =
             r.strength === 'high' || r.strength === 'low' ? r.strength : 'medium';
           const existingIdx = nextRels.findIndex(
@@ -1146,7 +1367,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             };
           }
         }
-        const autoLayout = computeAutoNetworkLayout(qualitative.codes);
+        const autoLayout = computeAutoNetworkLayout(
+          qualitative.codes,
+          nextRels,
+          NETWORK_LAYOUT_BOUNDS
+        );
+        setHiddenNetworkCodeIds([]);
+        setNetworkZoom(1);
+        setNetworkPan({ x: 0, y: 0 });
         onUpdateQualitative({
           ...qualitative,
           relations: nextRels,
@@ -1156,8 +1384,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         setActiveTab('network');
         setStatusMessage(
           lang === 'id'
-            ? `Network View logis diperbarui (${added} relasi kausal/pengaruh baru dibangun AI).`
-            : `Network updated with AI logic (${added} new causal relations).`
+            ? `Network View logis disusun rapi (${added} relasi baru dengan ragam tipe logika dari AI).`
+            : `Network updated cleanly with AI logic (${added} new relations).`
         );
       }
     } catch (err) {
@@ -1479,7 +1707,11 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       codes: nextCodes,
       quotations: nextQuotes,
       relations: nextRels,
-      nodePositions: computeAutoNetworkLayout(nextCodes),
+      nodePositions: computeAutoNetworkLayout(
+        nextCodes,
+        nextRels,
+        NETWORK_LAYOUT_BOUNDS
+      ),
     });
     const appliedSet = new Set(itemsToApply);
     setAiSuggestions((prev) => prev.filter((item) => !appliedSet.has(item)));
@@ -1553,14 +1785,36 @@ export const QualitativeWorkspace: React.FC<Props> = ({
 
   const renderCodeRow = (code: QualCode, isChild = false) => {
     const count = hierarchicalCodes.freqMap.get(code.id) ?? 0;
+    const isHiddenOnNetwork = hiddenNetworkSet.has(code.id);
     return (
       <div
         key={code.id}
-        className={`group flex items-center justify-between gap-2 py-1.5 rounded-lg text-xs hover:bg-stone-50 dark:hover:bg-slate-800/50 ${
-          isChild ? 'pl-6 pr-2' : 'px-2.5'
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('application/x-qual-code-id', code.id);
+          e.dataTransfer.setData('text/plain', code.id);
+          e.dataTransfer.effectAllowed = 'copyMove';
+          setDraggingFromCodebookId(code.id);
+        }}
+        onDragEnd={() => {
+          setDraggingFromCodebookId(null);
+          setIsNetworkDropOver(false);
+        }}
+        title={
+          activeTab === 'network'
+            ? `${code.name} — Seret ke kanvas Network View`
+            : code.definition || code.name
+        }
+        className={`group flex items-center justify-between gap-2 py-1.5 rounded-lg text-xs cursor-grab active:cursor-grabbing hover:bg-stone-50 dark:hover:bg-slate-800/50 ${
+          isChild ? 'pl-5 pr-2' : 'px-2'
+        } ${
+          selectedNetworkCodeId === code.id && activeTab === 'network'
+            ? 'bg-teal-50/70 dark:bg-teal-950/30 ring-1 ring-teal-500/40'
+            : ''
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <GripVertical className="w-3 h-3 text-slate-300 dark:text-slate-600 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
           <span
             className="w-2.5 h-2.5 rounded-full shrink-0"
             style={{ backgroundColor: code.color }}
@@ -1571,12 +1825,26 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 ? 'font-normal text-slate-700 dark:text-slate-300'
                 : 'font-semibold text-slate-800 dark:text-slate-100'
             }`}
-            title={code.definition || code.name}
           >
             {code.name}
           </span>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {activeTab === 'network' && isHiddenOnNetwork && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setHiddenNetworkCodeIds((prev) => prev.filter((id) => id !== code.id));
+                setSelectedNetworkCodeId(code.id);
+              }}
+              className="p-0.5 text-[#0F766E] hover:text-[#115E59]"
+              title="Tambahkan ke Kanvas Network"
+              aria-label={`Tambahkan ${code.name} ke Network`}
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          )}
           <span className="font-mono text-[11px] tabular-nums text-slate-400">{count}</span>
           <button
             type="button"
@@ -1599,7 +1867,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           {[
             { id: 'reader' as const, label: lang === 'id' ? 'Dokumen & Coding' : 'Reader & Coding', icon: <BookOpen className="w-3.5 h-3.5" /> },
             { id: 'network' as const, label: 'Network View', icon: <Network className="w-3.5 h-3.5" /> },
-            { id: 'queries' as const, label: lang === 'id' ? 'Matriks & Word Cloud' : 'Matrices & Word Cloud', icon: <BarChart2 className="w-3.5 h-3.5" /> },
+            { id: 'hierarchy' as const, label: lang === 'id' ? 'Kotak Hierarki' : 'Hierarchy Boxes', icon: <FolderTree className="w-3.5 h-3.5" /> },
+            { id: 'queries' as const, label: lang === 'id' ? 'Matriks, Chart & Kata' : 'Matrices & Charts', icon: <BarChart2 className="w-3.5 h-3.5" /> },
             { id: 'memos' as const, label: lang === 'id' ? 'Memo & Kutipan' : 'Memos & Quotes', icon: <StickyNote className="w-3.5 h-3.5" /> },
           ].map((tab) => {
             const active = activeTab === tab.id;
@@ -2498,7 +2767,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             </>
           )}
 
-          {/* TAB 2: LOGIC-DRIVEN INTERACTIVE NETWORK VIEW (AUTO + AI + MANUAL) */}
+          {/* TAB 2: LOGIC-DRIVEN INTERACTIVE NETWORK VIEW (AUTO + AI + MANUAL + DRAG-DROP + ZOOM) */}
           {activeTab === 'network' && (
             <div className="space-y-4">
               <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-3">
@@ -2508,7 +2777,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       Peta Logika &amp; Relasi Konsep (Network View)
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Node berfrekuensi tinggi bertindak sebagai pusat pengaruh. Klik node atau garis panah untuk melihat logika sebab-akibat / mitigasinya.
+                      Seret code dari Codebook ke kanvas, pilih box lalu tarik kotak kecil di atasnya untuk membuat garis relasi, atau gunakan Auto/AI.
                     </p>
                   </div>
 
@@ -2517,12 +2786,18 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       type="button"
                       disabled={qualitative.codes.length === 0}
                       onClick={() => {
+                        setHiddenNetworkCodeIds([]);
+                        handleResetNetworkViewport();
                         onUpdateQualitative({
                           ...qualitative,
-                          nodePositions: computeAutoNetworkLayout(qualitative.codes),
+                          nodePositions: computeAutoNetworkLayout(
+                            qualitative.codes,
+                            qualitative.relations,
+                            NETWORK_LAYOUT_BOUNDS
+                          ),
                         });
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
                     >
                       <Wand2 className="w-3.5 h-3.5 text-[#0F766E]" />
                       <span>Rapikan Tata Letak</span>
@@ -2533,21 +2808,27 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       disabled={qualitative.codes.length < 2}
                       onClick={() => {
                         const res = inferLocalCodeRelations(qualitative);
+                        setHiddenNetworkCodeIds([]);
+                        handleResetNetworkViewport();
                         onUpdateQualitative({
                           ...qualitative,
                           relations: res.relations,
-                          nodePositions: computeAutoNetworkLayout(qualitative.codes),
+                          nodePositions: computeAutoNetworkLayout(
+                            qualitative.codes,
+                            res.relations,
+                            NETWORK_LAYOUT_BOUNDS
+                          ),
                         });
                         if (res.relations.length > 0) {
                           setSelectedRelationId(res.relations[res.relations.length - 1].id);
                         }
                         setStatusMessage(
                           lang === 'id'
-                            ? `Auto-network logis menambahkan ${res.addedCount} relasi berbasis frekuensi, polaritas & co-occurrence.`
+                            ? `Auto-network logis menambahkan ${res.addedCount} relasi terstruktur dan merapikan peta.`
                             : `Local logic network added ${res.addedCount} relations.`
                         );
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-40 whitespace-nowrap"
                     >
                       <Network className="w-3.5 h-3.5" />
                       <span>Auto-Hubungkan Logis</span>
@@ -2560,7 +2841,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         if (!userGeminiKey.trim()) setShowAiDrawer(true);
                         callGeminiQualitative('build_network');
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40 whitespace-nowrap"
                     >
                       <Network className="w-3.5 h-3.5" />
                       <span>AI Bangun Logika Network</span>
@@ -2570,7 +2851,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       type="button"
                       disabled={qualitative.codes.length < 2}
                       onClick={() => setShowManualRelForm((v) => !v)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-40 ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors disabled:opacity-40 whitespace-nowrap ${
                         showManualRelForm
                           ? 'border-[#0F766E] bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300'
                           : 'border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800'
@@ -2579,6 +2860,32 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       <Link2 className="w-3.5 h-3.5" />
                       <span>+ Relasi Manual</span>
                     </button>
+
+                    {hiddenNetworkCodeIds.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setHiddenNetworkCodeIds([])}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-teal-300 dark:border-teal-800 text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 whitespace-nowrap"
+                      >
+                        <span>Tampilkan Semua ({qualitative.codes.length})</span>
+                      </button>
+                    ) : (
+                      qualitative.codes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedNetworkCodeId(null);
+                            setSelectedRelationId(null);
+                            setHiddenNetworkCodeIds(qualitative.codes.map((c) => c.id));
+                          }}
+                          title="Kosongkan kanvas agar bisa seret & lepas code dari Codebook satu per satu"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          <EyeOff className="w-3.5 h-3.5" />
+                          <span>Bersihkan Kanvas</span>
+                        </button>
+                      )
+                    )}
                   </div>
                 </div>
 
@@ -2669,28 +2976,108 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     Buat minimal 2 code pada dokumen wawancara untuk memvisualisasikan Network View.
                   </div>
                 ) : (
-                  <div className="relative">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                      if (!isNetworkDropOver) setIsNetworkDropOver(true);
+                    }}
+                    onDragLeave={() => setIsNetworkDropOver(false)}
+                    onDrop={handleNetworkCanvasDrop}
+                    className={`relative rounded-xl transition-all ${
+                      isNetworkDropOver ? 'ring-2 ring-[#0F766E] ring-offset-2 dark:ring-offset-slate-900' : ''
+                    }`}
+                  >
+                    {/* Zoom In / Zoom Out / Reset Viewport Controls */}
+                    <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1 rounded-lg bg-white/95 dark:bg-slate-900/95 border border-stone-200 dark:border-slate-700 px-1.5 py-1 shadow-xs text-xs">
+                      <button
+                        type="button"
+                        onClick={() => applyNetworkZoom(networkZoom - 0.15)}
+                        title="Zoom Out (Perkecil)"
+                        aria-label="Zoom Out Network"
+                        className="p-1 rounded hover:bg-stone-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-1.5 font-mono text-[11px] tabular-nums font-semibold text-slate-700 dark:text-slate-200 min-w-11 text-center">
+                        {Math.round(networkZoom * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyNetworkZoom(networkZoom + 0.15)}
+                        title="Zoom In (Perbesar)"
+                        aria-label="Zoom In Network"
+                        className="p-1 rounded hover:bg-stone-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleResetNetworkViewport}
+                        title="Reset Posisi & Zoom (100%)"
+                        aria-label="Reset Zoom Network"
+                        className="p-1 rounded hover:bg-stone-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border-l border-stone-200 dark:border-slate-700 pl-1.5 ml-0.5"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Canvas empty / drag-drop prompt */}
+                    {visibleNetworkCodes.length === 0 && (
+                      <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
+                        <div className="rounded-xl border border-dashed border-stone-300 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 px-5 py-4 text-center text-xs text-slate-600 dark:text-slate-300 max-w-sm">
+                          Kanvas Network kosong. Seret code dari daftar <strong>Codebook</strong> di sebelah kiri ke area ini untuk menaruhnya secara manual.
+                        </div>
+                      </div>
+                    )}
+
                     <svg
                       ref={svgRef}
                       data-testid="network-view-svg"
-                      viewBox="0 0 640 380"
+                      viewBox={`0 0 ${NETWORK_CANVAS_W} ${NETWORK_CANVAS_H}`}
+                      onWheel={(e) => {
+                        e.preventDefault();
+                        const delta = e.deltaY < 0 ? 0.12 : -0.12;
+                        const svgPt = clientToSvgCoords(e.clientX, e.clientY);
+                        applyNetworkZoom(networkZoom + delta, svgPt);
+                      }}
+                      onMouseDown={(e) => {
+                        const targetEl = e.target as Element;
+                        if (targetEl.getAttribute('data-bg') === 'true') {
+                          dragMovedRef.current = false;
+                          setIsPanningNetwork(true);
+                          panAnchorRef.current = {
+                            clientX: e.clientX,
+                            clientY: e.clientY,
+                            panX: networkPan.x,
+                            panY: networkPan.y,
+                          };
+                        }
+                      }}
                       onMouseMove={handleNetworkMouseMove}
-                      onMouseUp={() => setDraggingCodeId(null)}
-                      onMouseLeave={() => setDraggingCodeId(null)}
+                      onMouseUp={handleNetworkMouseUp}
+                      onMouseLeave={handleNetworkMouseUp}
                       onClick={(e) => {
-                        if ((e.target as Element).tagName === 'rect' && (e.target as Element).getAttribute('data-bg') === 'true') {
+                        const targetEl = e.target as Element;
+                        if (targetEl.getAttribute('data-bg') === 'true' && !dragMovedRef.current) {
                           setSelectedNetworkCodeId(null);
                           setSelectedRelationId(null);
                         }
                       }}
-                      className="w-full h-[460px] bg-[#FBFBF9] dark:bg-slate-950 rounded-xl border border-stone-200 dark:border-slate-800 select-none"
+                      className={`w-full h-[560px] bg-[#FBFBF9] dark:bg-slate-950 rounded-xl border border-stone-200 dark:border-slate-800 select-none ${
+                        isPanningNetwork
+                          ? 'cursor-grabbing'
+                          : connectingLine
+                            ? 'cursor-crosshair'
+                            : 'cursor-default'
+                      }`}
                     >
                       <defs>
-                        <pattern id="netDotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
+                        <pattern id="netDotGrid" width="28" height="28" patternUnits="userSpaceOnUse">
                           <circle
                             cx="2"
                             cy="2"
-                            r="1.1"
+                            r="1.3"
                             className="fill-stone-300/75 dark:fill-slate-700/65"
                           />
                         </pattern>
@@ -2710,256 +3097,416 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                             <polygon points="0 0.5, 8.5 3.5, 0 6.5" fill={info.color} />
                           </marker>
                         ))}
+                        <marker
+                          id="arrow_preview"
+                          markerWidth="9"
+                          markerHeight="7"
+                          refX="8"
+                          refY="3.5"
+                          orient="auto"
+                        >
+                          <polygon points="0 0.5, 8.5 3.5, 0 6.5" fill="#0F766E" />
+                        </marker>
                       </defs>
 
-                      <rect width="640" height="380" fill="url(#netDotGrid)" data-bg="true" />
+                      <rect
+                        width={NETWORK_CANVAS_W}
+                        height={NETWORK_CANVAS_H}
+                        fill="url(#netDotGrid)"
+                        data-bg="true"
+                      />
 
-                      {/* Curved border-clipped Bezier relations */}
-                      {(() => {
-                        const pairCounts = new Map<string, number>();
-                        const clipToBoxBorder = (
-                          from: { x: number; y: number },
-                          toward: { x: number; y: number },
-                          pad: number
-                        ) => {
-                          const vx = toward.x - from.x;
-                          const vy = toward.y - from.y;
-                          const hw = 78 + pad;
-                          const hh = 21 + pad;
-                          const sx = vx !== 0 ? hw / Math.abs(vx) : Infinity;
-                          const sy = vy !== 0 ? hh / Math.abs(vy) : Infinity;
-                          const t = Math.min(1, Math.min(sx, sy));
-                          return { x: from.x + vx * t, y: from.y + vy * t };
-                        };
+                      <g transform={`translate(${networkPan.x}, ${networkPan.y}) scale(${networkZoom})`}>
+                        {/* Curved border-clipped Bezier relations */}
+                        {(() => {
+                          const visibleSet = new Set(visibleNetworkCodes.map((c) => c.id));
+                          const pairCounts = new Map<string, number>();
+                          const clipToBoxBorder = (
+                            from: { x: number; y: number },
+                            toward: { x: number; y: number },
+                            pad: number
+                          ) => {
+                            const vx = toward.x - from.x;
+                            const vy = toward.y - from.y;
+                            const hw = 84 + pad;
+                            const hh = 23 + pad;
+                            const sx = vx !== 0 ? hw / Math.abs(vx) : Infinity;
+                            const sy = vy !== 0 ? hh / Math.abs(vy) : Infinity;
+                            const t = Math.min(1, Math.min(sx, sy));
+                            return { x: from.x + vx * t, y: from.y + vy * t };
+                          };
 
-                        const edgeData = qualitative.relations
-                          .map((rel, relIdx) => {
-                            const p1 = nodePositions[rel.sourceCodeId];
-                            const p2 = nodePositions[rel.targetCodeId];
-                            if (!p1 || !p2) return null;
+                          const edgeData = qualitative.relations
+                            .filter(
+                              (rel) =>
+                                visibleSet.has(rel.sourceCodeId) &&
+                                visibleSet.has(rel.targetCodeId)
+                            )
+                            .map((rel, relIdx) => {
+                              const p1 = nodePositions[rel.sourceCodeId];
+                              const p2 = nodePositions[rel.targetCodeId];
+                              if (!p1 || !p2) return null;
 
-                            const pairKey = [rel.sourceCodeId, rel.targetCodeId].sort().join('__');
-                            const occ = pairCounts.get(pairKey) ?? 0;
-                            pairCounts.set(pairKey, occ + 1);
+                              const pairKey = [rel.sourceCodeId, rel.targetCodeId].sort().join('__');
+                              const occ = pairCounts.get(pairKey) ?? 0;
+                              pairCounts.set(pairKey, occ + 1);
 
-                            const dx = p2.x - p1.x;
-                            const dy = p2.y - p1.y;
-                            const dist = Math.hypot(dx, dy) || 1;
-                            const nx = -dy / dist;
-                            const ny = dx / dist;
+                              const dx = p2.x - p1.x;
+                              const dy = p2.y - p1.y;
+                              const dist = Math.hypot(dx, dy) || 1;
+                              const nx = -dy / dist;
+                              const ny = dx / dist;
 
-                            const isTightHorizontal = Math.abs(dy) < 28 && dist < 245;
-                            let cx: number;
-                            let cy: number;
-                            if (isTightHorizontal) {
-                              const midY = (p1.y + p2.y) / 2;
-                              const archUp = midY > 95;
-                              const archDist = 68 + occ * 24;
-                              cx = (p1.x + p2.x) / 2;
-                              cy = archUp ? midY - archDist : midY + archDist;
-                            } else {
-                              const dirSign = occ % 2 === 0 ? 1 : -1;
-                              const bend =
-                                dist < 20
-                                  ? 0
-                                  : occ > 0
-                                    ? dirSign * (28 + Math.floor(occ / 2) * 18)
-                                    : (relIdx % 2 === 0 ? 1 : -1) * 18;
-                              cx = (p1.x + p2.x) / 2 + nx * bend;
-                              cy = (p1.y + p2.y) / 2 + ny * bend;
-                            }
+                              const isTightHorizontal = Math.abs(dy) < 32 && dist < 290;
+                              let cx: number;
+                              let cy: number;
+                              if (isTightHorizontal) {
+                                const midY = (p1.y + p2.y) / 2;
+                                const archUp = midY > 120;
+                                const archDist = 76 + occ * 28;
+                                cx = (p1.x + p2.x) / 2;
+                                cy = archUp ? midY - archDist : midY + archDist;
+                              } else {
+                                const dirSign = occ % 2 === 0 ? 1 : -1;
+                                const bend =
+                                  dist < 24
+                                    ? 0
+                                    : occ > 0
+                                      ? dirSign * (34 + Math.floor(occ / 2) * 22)
+                                      : (relIdx % 2 === 0 ? 1 : -1) * 20;
+                                cx = (p1.x + p2.x) / 2 + nx * bend;
+                                cy = (p1.y + p2.y) / 2 + ny * bend;
+                              }
 
-                            const sPt = clipToBoxBorder(p1, { x: cx, y: cy }, 2);
-                            const ePt = clipToBoxBorder(p2, { x: cx, y: cy }, 4);
-                            const lx = 0.25 * sPt.x + 0.5 * cx + 0.25 * ePt.x;
-                            const ly = 0.25 * sPt.y + 0.5 * cy + 0.25 * ePt.y;
-                            const info = RELATION_LABELS[rel.relation] ?? RELATION_LABELS.associated_with;
-                            const isEdgeSelected = selectedRelationId === rel.id;
-                            const isConnectedToSelected = selectedRelationId
-                              ? isEdgeSelected
-                              : !selectedNetworkCodeId ||
-                                rel.sourceCodeId === selectedNetworkCodeId ||
-                                rel.targetCodeId === selectedNetworkCodeId;
-                            const shortLabel = lang === 'id' ? info.shortId : info.en;
-                            const pillW = Math.max(76, Math.round(shortLabel.length * 5.6 + 16));
-                            const baseStroke =
-                              rel.strength === 'high' ? 2.7 : rel.strength === 'low' ? 1.4 : 2.0;
+                              const sPt = clipToBoxBorder(p1, { x: cx, y: cy }, 2);
+                              const ePt = clipToBoxBorder(p2, { x: cx, y: cy }, 5);
+                              const lx = 0.25 * sPt.x + 0.5 * cx + 0.25 * ePt.x;
+                              const ly = 0.25 * sPt.y + 0.5 * cy + 0.25 * ePt.y;
+                              const info = RELATION_LABELS[rel.relation] ?? RELATION_LABELS.associated_with;
+                              const isEdgeSelected = selectedRelationId === rel.id;
+                              const isConnectedToSelected = selectedRelationId
+                                ? isEdgeSelected
+                                : !selectedNetworkCodeId ||
+                                  rel.sourceCodeId === selectedNetworkCodeId ||
+                                  rel.targetCodeId === selectedNetworkCodeId;
+                              const shortLabel = lang === 'id' ? info.shortId : info.en;
+                              const pillW = Math.max(82, Math.round(shortLabel.length * 6.0 + 18));
+                              const baseStroke =
+                                rel.strength === 'high' ? 2.8 : rel.strength === 'low' ? 1.5 : 2.1;
 
-                            return {
-                              rel,
-                              sPt,
-                              ePt,
-                              cx,
-                              cy,
-                              lx,
-                              ly,
-                              info,
-                              isEdgeSelected,
-                              isConnectedToSelected,
-                              shortLabel,
-                              pillW,
-                              baseStroke,
-                            };
-                          })
-                          .filter((x): x is NonNullable<typeof x> => x !== null);
-
-                        return (
-                          <>
-                            {edgeData.map((ed) => {
-                              const pathD = `M ${ed.sPt.x.toFixed(1)} ${ed.sPt.y.toFixed(1)} Q ${ed.cx.toFixed(1)} ${ed.cy.toFixed(1)} ${ed.ePt.x.toFixed(1)} ${ed.ePt.y.toFixed(1)}`;
-                              return (
-                                <g
-                                  key={ed.rel.id}
-                                  style={{ opacity: ed.isConnectedToSelected ? 1 : 0.16 }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedNetworkCodeId(null);
-                                    setSelectedRelationId((prev) =>
-                                      prev === ed.rel.id ? null : ed.rel.id
-                                    );
-                                  }}
-                                  className="cursor-pointer transition-opacity duration-200"
-                                >
-                                  {/* Wide invisible hit target for easy arrow clicking */}
-                                  <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
-                                  <path
-                                    d={pathD}
-                                    fill="none"
-                                    stroke={ed.info.color}
-                                    strokeWidth={
-                                      ed.isEdgeSelected
-                                        ? ed.baseStroke + 1.2
-                                        : ed.isConnectedToSelected && selectedNetworkCodeId
-                                          ? ed.baseStroke + 0.5
-                                          : ed.baseStroke
-                                    }
-                                    strokeDasharray={
-                                      ed.rel.relation === 'associated_with' ? '5 3' : undefined
-                                    }
-                                    markerEnd={`url(#arrow_${ed.rel.relation})`}
-                                  />
-                                  <rect
-                                    x={ed.lx - ed.pillW / 2}
-                                    y={ed.ly - 9}
-                                    width={ed.pillW}
-                                    height="18"
-                                    rx="6"
-                                    className="fill-white/95 dark:fill-slate-900/95"
-                                    stroke={ed.info.color}
-                                    strokeWidth={ed.isEdgeSelected ? 2 : 1}
-                                  />
-                                  <text
-                                    x={ed.lx}
-                                    y={ed.ly + 3}
-                                    textAnchor="middle"
-                                    fontSize="8.6"
-                                    fontWeight="700"
-                                    fill={ed.info.color}
-                                  >
-                                    {ed.shortLabel}
-                                  </text>
-                                </g>
-                              );
-                            })}
-                          </>
-                        );
-                      })()}
-
-                      {/* Modern Concept Cards with Hub Prominence */}
-                      {(() => {
-                        const maxFreq = Math.max(1, ...codeFreqs.map((f) => f.count));
-                        const selectedRel = qualitative.relations.find((r) => r.id === selectedRelationId);
-                        return qualitative.codes.map((c) => {
-                          const pos = nodePositions[c.id];
-                          const freq = qualitative.quotations.filter((q) => q.codeIds.includes(c.id)).length;
-                          const isParent = !c.parentId;
-                          const isHub = freq >= 2 && freq >= maxFreq * 0.65;
-                          const isSelected = selectedNetworkCodeId === c.id;
-                          const isEndpointOfRel =
-                            selectedRel &&
-                            (selectedRel.sourceCodeId === c.id || selectedRel.targetCodeId === c.id);
-                          const isNeighbor = selectedRel
-                            ? isEndpointOfRel
-                            : !selectedNetworkCodeId ||
-                              isSelected ||
-                              qualitative.relations.some(
-                                (r) =>
-                                  (r.sourceCodeId === selectedNetworkCodeId && r.targetCodeId === c.id) ||
-                                  (r.targetCodeId === selectedNetworkCodeId && r.sourceCodeId === c.id)
-                              );
+                              return {
+                                rel,
+                                sPt,
+                                ePt,
+                                cx,
+                                cy,
+                                lx,
+                                ly,
+                                info,
+                                isEdgeSelected,
+                                isConnectedToSelected,
+                                shortLabel,
+                                pillW,
+                                baseStroke,
+                              };
+                            })
+                            .filter((x): x is NonNullable<typeof x> => x !== null);
 
                           return (
-                            <g
-                              key={c.id}
-                              transform={`translate(${pos.x}, ${pos.y})`}
-                              onMouseDown={() => {
-                                dragMovedRef.current = false;
-                                setDraggingCodeId(c.id);
-                              }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!dragMovedRef.current) {
-                                  setSelectedRelationId(null);
-                                  setSelectedNetworkCodeId((prev) => (prev === c.id ? null : c.id));
-                                }
-                              }}
-                              style={{ opacity: isNeighbor ? 1 : 0.25 }}
-                              className="cursor-grab active:cursor-grabbing transition-opacity duration-200"
-                            >
-                              <rect
-                                x="-78"
-                                y="-21"
-                                width="156"
-                                height="42"
-                                rx="10"
-                                filter="url(#netNodeShadow)"
-                                className="fill-white dark:fill-slate-900"
-                                stroke={c.color}
-                                strokeWidth={isSelected || isEndpointOfRel ? 3 : isHub || isParent ? 2.2 : 1.5}
-                              />
-                              <rect x="-72" y="-13" width="4" height="26" rx="2" fill={c.color} />
-                              <text
-                                x="-62"
-                                y="-3"
-                                textAnchor="start"
-                                fontSize="10.5"
-                                fontWeight={isParent || isHub ? '800' : '700'}
-                                className="fill-slate-900 dark:fill-slate-100"
-                              >
-                                {c.name.length > 16 ? `${c.name.slice(0, 15)}…` : c.name}
-                              </text>
-                              <text
-                                x="-62"
-                                y="11"
-                                textAnchor="start"
-                                fontSize="8.5"
-                                className="fill-slate-500 dark:fill-slate-400"
-                              >
-                                {isHub ? 'Hub Dominan' : isParent ? 'Tema Utama' : 'Sub-kode'}
-                              </text>
-                              <rect
-                                x="42"
-                                y="-12"
-                                width="28"
-                                height="16"
-                                rx="6"
-                                fill={isHub ? '#F59E0B28' : `${c.color}22`}
-                              />
-                              <text
-                                x="56"
-                                y="-1"
-                                textAnchor="middle"
-                                fontSize="9"
-                                fontWeight="700"
-                                fill={isHub ? '#B45309' : c.color}
-                              >
-                                {freq}x
-                              </text>
-                            </g>
+                            <>
+                              {edgeData.map((ed) => {
+                                const pathD = `M ${ed.sPt.x.toFixed(1)} ${ed.sPt.y.toFixed(1)} Q ${ed.cx.toFixed(1)} ${ed.cy.toFixed(1)} ${ed.ePt.x.toFixed(1)} ${ed.ePt.y.toFixed(1)}`;
+                                return (
+                                  <g
+                                    key={ed.rel.id}
+                                    style={{ opacity: ed.isConnectedToSelected ? 1 : 0.16 }}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedNetworkCodeId(null);
+                                      setSelectedRelationId((prev) =>
+                                        prev === ed.rel.id ? null : ed.rel.id
+                                      );
+                                    }}
+                                    className="cursor-pointer transition-opacity duration-200"
+                                  >
+                                    <path d={pathD} fill="none" stroke="transparent" strokeWidth={16} />
+                                    <path
+                                      d={pathD}
+                                      fill="none"
+                                      stroke={ed.info.color}
+                                      strokeWidth={
+                                        ed.isEdgeSelected
+                                          ? ed.baseStroke + 1.3
+                                          : ed.isConnectedToSelected && selectedNetworkCodeId
+                                            ? ed.baseStroke + 0.6
+                                            : ed.baseStroke
+                                      }
+                                      strokeDasharray={
+                                        ed.rel.relation === 'associated_with' ? '6 4' : undefined
+                                      }
+                                      markerEnd={`url(#arrow_${ed.rel.relation})`}
+                                    />
+                                    <rect
+                                      x={ed.lx - ed.pillW / 2}
+                                      y={ed.ly - 10}
+                                      width={ed.pillW}
+                                      height="20"
+                                      rx="6"
+                                      className="fill-white/95 dark:fill-slate-900/95"
+                                      stroke={ed.info.color}
+                                      strokeWidth={ed.isEdgeSelected ? 2 : 1}
+                                    />
+                                    <text
+                                      x={ed.lx}
+                                      y={ed.ly + 3.5}
+                                      textAnchor="middle"
+                                      fontSize="9.5"
+                                      fontWeight="700"
+                                      fill={ed.info.color}
+                                    >
+                                      {ed.shortLabel}
+                                    </text>
+                                  </g>
+                                );
+                              })}
+                            </>
                           );
-                        });
-                      })()}
+                        })()}
+
+                        {/* Live dashed connector line when dragging from small square handle */}
+                        {connectingLine && (() => {
+                          const srcPos = nodePositions[connectingLine.sourceCodeId];
+                          if (!srcPos) return null;
+                          const sx = srcPos.x;
+                          const sy = srcPos.y - 39;
+                          const tx = connectingLine.x;
+                          const ty = connectingLine.y;
+                          return (
+                            <line
+                              x1={sx}
+                              y1={sy}
+                              x2={tx}
+                              y2={ty}
+                              stroke="#0F766E"
+                              strokeWidth="2.5"
+                              strokeDasharray="6 4"
+                              markerEnd="url(#arrow_preview)"
+                              pointerEvents="none"
+                            />
+                          );
+                        })()}
+
+                        {/* Concept Cards with Small Square Handle Above Selected Box */}
+                        {(() => {
+                          const maxFreq = Math.max(1, ...codeFreqs.map((f) => f.count));
+                          const selectedRel = qualitative.relations.find((r) => r.id === selectedRelationId);
+                          return visibleNetworkCodes.map((c) => {
+                            const pos = nodePositions[c.id];
+                            const freq = qualitative.quotations.filter((q) => q.codeIds.includes(c.id)).length;
+                            const isParent = !c.parentId;
+                            const isHub = freq >= 2 && freq >= maxFreq * 0.65;
+                            const isSelected = selectedNetworkCodeId === c.id;
+                            const isConnectTarget = hoveredConnectTargetId === c.id;
+                            const isEndpointOfRel =
+                              selectedRel &&
+                              (selectedRel.sourceCodeId === c.id || selectedRel.targetCodeId === c.id);
+                            const isNeighbor = selectedRel
+                              ? isEndpointOfRel
+                              : !selectedNetworkCodeId ||
+                                isSelected ||
+                                Boolean(connectingLine) ||
+                                qualitative.relations.some(
+                                  (r) =>
+                                    (r.sourceCodeId === selectedNetworkCodeId && r.targetCodeId === c.id) ||
+                                    (r.targetCodeId === selectedNetworkCodeId && r.sourceCodeId === c.id)
+                                );
+
+                            return (
+                              <g
+                                key={c.id}
+                                transform={`translate(${pos.x}, ${pos.y})`}
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  dragMovedRef.current = false;
+                                  setDraggingCodeId(c.id);
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!dragMovedRef.current) {
+                                    setSelectedRelationId(null);
+                                    setSelectedNetworkCodeId((prev) => (prev === c.id ? null : c.id));
+                                  }
+                                }}
+                                style={{ opacity: isNeighbor ? 1 : 0.25 }}
+                                className="cursor-grab active:cursor-grabbing transition-opacity duration-200"
+                              >
+                                {isConnectTarget && (
+                                  <rect
+                                    x="-90"
+                                    y="-29"
+                                    width="180"
+                                    height="58"
+                                    rx="13"
+                                    fill="none"
+                                    stroke="#0F766E"
+                                    strokeWidth="2.5"
+                                    strokeDasharray="5 3"
+                                  />
+                                )}
+                                <rect
+                                  x="-84"
+                                  y="-23"
+                                  width="168"
+                                  height="46"
+                                  rx="10"
+                                  filter="url(#netNodeShadow)"
+                                  className="fill-white dark:fill-slate-900"
+                                  stroke={c.color}
+                                  strokeWidth={isSelected || isEndpointOfRel ? 3 : isHub || isParent ? 2.2 : 1.5}
+                                />
+                                <rect x="-77" y="-14" width="4.5" height="28" rx="2" fill={c.color} />
+                                <text
+                                  x="-66"
+                                  y="-3"
+                                  textAnchor="start"
+                                  fontSize="11"
+                                  fontWeight={isParent || isHub ? '800' : '700'}
+                                  className="fill-slate-900 dark:fill-slate-100"
+                                >
+                                  {c.name.length > 17 ? `${c.name.slice(0, 16)}…` : c.name}
+                                </text>
+                                <text
+                                  x="-66"
+                                  y="12"
+                                  textAnchor="start"
+                                  fontSize="9"
+                                  className="fill-slate-500 dark:fill-slate-400"
+                                >
+                                  {isHub ? 'Hub Dominan' : isParent ? 'Tema Utama' : 'Sub-kode'}
+                                </text>
+                                <rect
+                                  x="46"
+                                  y="-12"
+                                  width="30"
+                                  height="17"
+                                  rx="6"
+                                  fill={isHub ? '#F59E0B28' : `${c.color}22`}
+                                />
+                                <text
+                                  x="61"
+                                  y="-0.5"
+                                  textAnchor="middle"
+                                  fontSize="9.5"
+                                  fontWeight="700"
+                                  fill={isHub ? '#B45309' : c.color}
+                                >
+                                  {freq}x
+                                </text>
+
+                                {/* Small Square Connector Handle Directly Above Selected Code Box */}
+                                {isSelected && (
+                                  <g
+                                    data-testid="network-connector-handle"
+                                    onMouseDown={(e) => {
+                                      e.stopPropagation();
+                                      setConnectingLine({
+                                        sourceCodeId: c.id,
+                                        x: pos.x,
+                                        y: pos.y - 39,
+                                      });
+                                    }}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="cursor-crosshair"
+                                  >
+                                    <title>Tarik kotak kecil ini ke box code lain untuk menarik garis relasi</title>
+                                    <line
+                                      x1="0"
+                                      y1="-23"
+                                      x2="0"
+                                      y2="-33"
+                                      stroke={c.color}
+                                      strokeWidth="2"
+                                    />
+                                    <rect
+                                      x="-7"
+                                      y="-46"
+                                      width="14"
+                                      height="14"
+                                      rx="2.5"
+                                      className="fill-white dark:fill-slate-900"
+                                      stroke={c.color}
+                                      strokeWidth="2"
+                                    />
+                                    <rect
+                                      x="-2.5"
+                                      y="-41.5"
+                                      width="5"
+                                      height="5"
+                                      rx="0.5"
+                                      fill={c.color}
+                                    />
+                                  </g>
+                                )}
+                              </g>
+                            );
+                          });
+                        })()}
+                      </g>
                     </svg>
+
+                    {/* Quick Relation Type Picker after dragging from the small square handle */}
+                    {pendingQuickRelation && (() => {
+                      const src = qualitative.codes.find((c) => c.id === pendingQuickRelation.sourceId);
+                      const tgt = qualitative.codes.find((c) => c.id === pendingQuickRelation.targetId);
+                      if (!src || !tgt) return null;
+                      return (
+                        <div
+                          data-testid="quick-connector-picker"
+                          className="mt-2.5 rounded-xl border border-[#0F766E] bg-teal-50/70 dark:bg-teal-950/30 p-3.5 text-xs space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <Link2 className="w-3.5 h-3.5 text-[#0F766E]" />
+                              <span>
+                                Pilih jenis garis relasi: <strong>{src.name}</strong> →{' '}
+                                <strong>{tgt.name}</strong>
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setPendingQuickRelation(null)}
+                              className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={quickRelReason}
+                            onChange={(e) => setQuickRelReason(e.target.value)}
+                            placeholder="Opsional: tulis alasan hubungan logis..."
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {(Object.entries(RELATION_LABELS) as [QualRelationType, typeof RELATION_LABELS['causes']][]).map(
+                              ([k, info]) => (
+                                <button
+                                  key={k}
+                                  type="button"
+                                  onClick={() =>
+                                    handleCreateQuickRelation(src.id, tgt.id, k, quickRelReason)
+                                  }
+                                  style={{ borderColor: info.color, color: info.color }}
+                                  className="px-2.5 py-1 rounded-lg border bg-white dark:bg-slate-900 text-[11px] font-bold hover:opacity-85 whitespace-nowrap"
+                                >
+                                  {info.shortId}
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Logic Inspector for Selected Relation Arrow */}
                     {selectedRelationId && (() => {
@@ -2978,12 +3525,27 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                               <span className="font-bold text-slate-900 dark:text-white">
                                 {src?.name ?? selRel.sourceCodeId}
                               </span>
-                              <span
-                                className="px-2 py-0.5 rounded-md font-bold text-white text-[11px]"
+                              <select
+                                value={selRel.relation}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as QualRelationType;
+                                  onUpdateQualitative({
+                                    ...qualitative,
+                                    relations: qualitative.relations.map((r) =>
+                                      r.id === selRel.id ? { ...r, relation: nextType } : r
+                                    ),
+                                  });
+                                }}
+                                aria-label="Ubah tipe relasi"
                                 style={{ backgroundColor: info.color }}
+                                className="px-2 py-0.5 rounded-md font-bold text-white text-[11px] cursor-pointer"
                               >
-                                {info.shortId}
-                              </span>
+                                {Object.entries(RELATION_LABELS).map(([k, item]) => (
+                                  <option key={k} value={k} className="text-slate-900 bg-white">
+                                    {item.shortId}
+                                  </option>
+                                ))}
+                              </select>
                               <span className="font-bold text-slate-900 dark:text-white">
                                 {tgt?.name ?? selRel.targetCodeId}
                               </span>
@@ -3025,7 +3587,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       );
                     })()}
 
-                    {/* Floating inspector if a node is clicked */}
+                    {/* Floating inspector + Color Picker if a node box is selected */}
                     {selectedNetworkCodeId && (() => {
                       const selCode = qualitative.codes.find((c) => c.id === selectedNetworkCodeId);
                       if (!selCode) return null;
@@ -3033,31 +3595,80 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         (r) => r.sourceCodeId === selCode.id || r.targetCodeId === selCode.id
                       );
                       return (
-                        <div className="mt-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 p-3 text-xs space-y-2">
+                        <div
+                          data-testid="network-node-inspector"
+                          className="mt-2.5 rounded-xl border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 p-3.5 text-xs space-y-2.5"
+                        >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                className="w-3 h-3 rounded-full shrink-0"
                                 style={{ backgroundColor: selCode.color }}
                               />
                               <span className="font-bold text-slate-900 dark:text-white">
                                 {selCode.name}
                               </span>
-                              <span className="text-slate-500">· {connectedRels.length} relasi terhubung</span>
-                              {selCode.definition && (
-                                <span className="text-slate-600 dark:text-slate-300 hidden sm:inline">
-                                  — {selCode.definition}
-                                </span>
-                              )}
+                              <span className="text-slate-500">· {connectedRels.length} relasi</span>
+                              <span className="text-[11px] text-[#0F766E] dark:text-teal-400">
+                                (Tarik kotak kecil di atas box untuk hubungkan garis)
+                              </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedNetworkCodeId(null)}
-                              className="text-[11px] font-medium text-[#0F766E] dark:text-teal-300 hover:underline"
-                            >
-                              Tampilkan Semua
-                            </button>
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHiddenNetworkCodeIds((prev) =>
+                                    prev.includes(selCode.id) ? prev : [...prev, selCode.id]
+                                  );
+                                  setSelectedNetworkCodeId(null);
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                              >
+                                <EyeOff className="w-3 h-3" />
+                                <span>Sembunyikan dari Kanvas</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedNetworkCodeId(null)}
+                                className="text-[11px] font-medium text-[#0F766E] dark:text-teal-300 hover:underline"
+                              >
+                                Tampilkan Semua
+                              </button>
+                            </div>
                           </div>
+
+                          {/* Color Swatch Picker for Selected Box */}
+                          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-200/70 dark:border-slate-800">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              <Palette className="w-3.5 h-3.5" />
+                              <span>Warna Box:</span>
+                            </span>
+                            {CODE_PALETTE.map((col) => (
+                              <button
+                                key={col}
+                                type="button"
+                                onClick={() => handleUpdateCodeColor(selCode.id, col)}
+                                aria-label={`Ganti warna box menjadi ${col}`}
+                                style={{ backgroundColor: col }}
+                                className={`w-5 h-5 rounded-md transition-transform ${
+                                  selCode.color.toLowerCase() === col.toLowerCase()
+                                    ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white scale-110'
+                                    : 'hover:scale-105'
+                                }`}
+                              />
+                            ))}
+                            <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer ml-1">
+                              <span>Custom</span>
+                              <input
+                                type="color"
+                                value={selCode.color}
+                                onChange={(e) => handleUpdateCodeColor(selCode.id, e.target.value)}
+                                aria-label="Pilih warna custom box"
+                                className="w-6 h-5 rounded border border-stone-300 dark:border-slate-700 bg-transparent cursor-pointer"
+                              />
+                            </label>
+                          </div>
+
                           {connectedRels.length > 0 && (
                             <div className="space-y-1 pt-1 border-t border-stone-200/70 dark:border-slate-800">
                               {connectedRels.map((r) => {
@@ -3097,7 +3708,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     ))}
                   </div>
                   <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {qualitative.codes.length} node · {qualitative.relations.length} relasi
+                    {visibleNetworkCodes.length}/{qualitative.codes.length} node · {qualitative.relations.length} relasi
                   </span>
                 </div>
 
@@ -3151,6 +3762,264 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* TAB 2B: KOTAK HIERARKI (CODE TAXONOMY / TREE BOXES) */}
+          {activeTab === 'hierarchy' && (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <FolderTree className="w-4 h-4 text-[#0F766E]" />
+                    <span>{lang === 'id' ? 'Kotak Hierarki Tema & Sub-kode' : 'Hierarchy Box View'}</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {hierarchicalCodes.roots.length} tema utama · {qualitative.codes.length - hierarchicalCodes.roots.length} sub-kode · Atur induk atau warna langsung dari kotak.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={hierarchySearch}
+                      onChange={(e) => setHierarchySearch(e.target.value)}
+                      placeholder="Filter tema / kode..."
+                      className="pl-8 pr-3 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 text-xs w-48"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiLoading || qualitative.codes.length < 2}
+                    onClick={() => {
+                      if (!userGeminiKey.trim()) setShowAiDrawer(true);
+                      callGeminiQualitative('group_codebook');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <FolderTree className="w-3.5 h-3.5" />
+                    <span>Kelompokkan Hierarki (AI)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewCodeModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Tema / Sub-kode</span>
+                  </button>
+                </div>
+              </div>
+
+              {qualitative.codes.length === 0 ? (
+                <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-12 text-center text-xs text-slate-400">
+                  Belum ada kode pada proyek ini. Tambahkan kode atau impor Codebook untuk melihat Kotak Hierarki.
+                </div>
+              ) : (
+                <div
+                  data-testid="hierarchy-box-grid"
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start"
+                >
+                  {hierarchicalCodes.roots
+                    .filter((root) => {
+                      const q = hierarchySearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const kids = hierarchicalCodes.childrenByParent.get(root.id) ?? [];
+                      return (
+                        root.name.toLowerCase().includes(q) ||
+                        (root.definition ?? '').toLowerCase().includes(q) ||
+                        kids.some(
+                          (k) =>
+                            k.name.toLowerCase().includes(q) ||
+                            (k.definition ?? '').toLowerCase().includes(q)
+                        )
+                      );
+                    })
+                    .map((root) => {
+                      const children = hierarchicalCodes.childrenByParent.get(root.id) ?? [];
+                      const rootFreq = hierarchicalCodes.freqMap.get(root.id) ?? 0;
+                      const totalClusterFreq =
+                        rootFreq +
+                        children.reduce(
+                          (acc, c) => acc + (hierarchicalCodes.freqMap.get(c.id) ?? 0),
+                          0
+                        );
+
+                      return (
+                        <div
+                          key={root.id}
+                          className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 space-y-3"
+                          style={{ borderTop: `4px solid ${root.color}` }}
+                        >
+                          {/* Parent Root Box */}
+                          <div className="space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="w-3 h-3 rounded-xs shrink-0"
+                                    style={{ backgroundColor: root.color }}
+                                  />
+                                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
+                                    {root.name}
+                                  </h3>
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
+                                  {children.length} sub-kode · {rootFreq}x langsung · {totalClusterFreq}x total cluster
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedNetworkCodeId(root.id);
+                                  setActiveTab('network');
+                                }}
+                                title="Fokuskan di Network View"
+                                className="px-2 py-1 rounded-md border border-stone-200 dark:border-slate-700 text-[10px] font-medium text-[#0F766E] dark:text-teal-300 hover:bg-stone-50 dark:hover:bg-slate-800 shrink-0"
+                              >
+                                Network →
+                              </button>
+                            </div>
+
+                            {root.definition && (
+                              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                                {root.definition}
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <div className="flex items-center gap-1">
+                                {CODE_PALETTE.slice(0, 6).map((col) => (
+                                  <button
+                                    key={col}
+                                    type="button"
+                                    onClick={() => handleUpdateCodeColor(root.id, col)}
+                                    style={{ backgroundColor: col }}
+                                    aria-label={`Ubah warna ${root.name}`}
+                                    className={`w-3.5 h-3.5 rounded-xs ${
+                                      root.color.toLowerCase() === col.toLowerCase()
+                                        ? 'ring-2 ring-offset-1 ring-slate-800 dark:ring-white'
+                                        : 'opacity-75 hover:opacity-100'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                              {children.length === 0 && (
+                                <select
+                                  value=""
+                                  onChange={(e) => {
+                                    const newParentId = e.target.value || null;
+                                    onUpdateQualitative({
+                                      ...qualitative,
+                                      codes: qualitative.codes.map((c) =>
+                                        c.id === root.id ? { ...c, parentId: newParentId } : c
+                                      ),
+                                    });
+                                  }}
+                                  aria-label={`Jadikan ${root.name} sub-kode dari`}
+                                  className="rounded border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 max-w-36"
+                                >
+                                  <option value="">Tema Induk (Mandiri)</option>
+                                  {hierarchicalCodes.roots
+                                    .filter((other) => other.id !== root.id)
+                                    .map((other) => (
+                                      <option key={other.id} value={other.id}>
+                                        Masuk ke: {other.name}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Connected Child Boxes Tree */}
+                          {children.length > 0 && (
+                            <div className="pl-3 ml-1.5 border-l-2 border-stone-200 dark:border-slate-700 space-y-2 pt-1">
+                              {children.map((child) => {
+                                const childFreq = hierarchicalCodes.freqMap.get(child.id) ?? 0;
+                                return (
+                                  <div key={child.id} className="relative pl-3">
+                                    <span
+                                      aria-hidden="true"
+                                      className="absolute left-0 top-4 w-3 h-0.5 bg-stone-200 dark:bg-slate-700"
+                                    />
+                                    <div
+                                      className="rounded-lg border border-stone-200 dark:border-slate-800 bg-[#FBFBF9] dark:bg-slate-950 p-2.5 space-y-1.5"
+                                      style={{ borderLeft: `3px solid ${child.color}` }}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-semibold text-xs text-slate-900 dark:text-slate-100">
+                                          {child.name}
+                                        </span>
+                                        <span
+                                          className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold tabular-nums shrink-0"
+                                          style={{
+                                            backgroundColor: `${child.color}18`,
+                                            color: child.color,
+                                          }}
+                                        >
+                                          {childFreq}x
+                                        </span>
+                                      </div>
+                                      {child.definition && (
+                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                          {child.definition}
+                                        </p>
+                                      )}
+                                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                                        <div className="flex items-center gap-1">
+                                          {CODE_PALETTE.slice(0, 5).map((col) => (
+                                            <button
+                                              key={col}
+                                              type="button"
+                                              onClick={() => handleUpdateCodeColor(child.id, col)}
+                                              style={{ backgroundColor: col }}
+                                              aria-label={`Warna ${child.name}`}
+                                              className={`w-3 h-3 rounded-xs ${
+                                                child.color.toLowerCase() === col.toLowerCase()
+                                                  ? 'ring-1 ring-offset-1 ring-slate-800 dark:ring-white'
+                                                  : 'opacity-70 hover:opacity-100'
+                                              }`}
+                                            />
+                                          ))}
+                                        </div>
+                                        <select
+                                          value={child.parentId ?? ''}
+                                          onChange={(e) => {
+                                            const newParentId = e.target.value || null;
+                                            onUpdateQualitative({
+                                              ...qualitative,
+                                              codes: qualitative.codes.map((c) =>
+                                                c.id === child.id ? { ...c, parentId: newParentId } : c
+                                              ),
+                                            });
+                                          }}
+                                          aria-label={`Induk untuk ${child.name}`}
+                                          className="rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300 max-w-32"
+                                        >
+                                          <option value="">Lepas jadi Induk</option>
+                                          {hierarchicalCodes.roots
+                                            .filter((other) => other.id !== child.id)
+                                            .map((other) => (
+                                              <option key={other.id} value={other.id}>
+                                                {other.name}
+                                              </option>
+                                            ))}
+                                        </select>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
             </div>
           )}
 
@@ -3713,6 +4582,385 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     </div>
                   )
                 )}
+              </div>
+
+              {/* INTERACTIVE CHART BUILDER (CHOOSE CHART TYPE & METRIC) */}
+              <div
+                data-testid="qualitative-chart-builder"
+                className="rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 dark:border-slate-800 pb-3">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-[#0F766E]" />
+                      <span>{lang === 'id' ? 'Visualisasi Chart Kualitatif' : 'Qualitative Chart Builder'}</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Pilih jenis chart dan sumber data yang ingin Anda tampilkan untuk laporan atau presentasi.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex flex-wrap rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 p-0.5 text-xs">
+                      {[
+                        { id: 'bar_h' as const, label: 'Batang Horizontal' },
+                        { id: 'bar_v' as const, label: 'Kolom Vertikal' },
+                        { id: 'donut' as const, label: 'Donut Proporsi' },
+                        { id: 'group_compare' as const, label: 'Perbandingan Grup' },
+                      ].map((ct) => (
+                        <button
+                          key={ct.id}
+                          type="button"
+                          onClick={() => setChartType(ct.id)}
+                          className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                            chartType === ct.id
+                              ? 'bg-[#0F766E] text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                          }`}
+                        >
+                          {ct.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {chartType !== 'group_compare' && (
+                      <select
+                        value={chartMetric}
+                        onChange={(e) =>
+                          setChartMetric(e.target.value as 'code_freq' | 'doc_quotes' | 'word_top')
+                        }
+                        aria-label="Pilih sumber data chart"
+                        className="rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs font-medium"
+                      >
+                        <option value="code_freq">Data: Frekuensi Code</option>
+                        <option value="doc_quotes">Data: Kutipan per Dokumen</option>
+                        <option value="word_top">Data: Top 12 Kata</option>
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                {(() => {
+                  if (chartType === 'group_compare') {
+                    const useGroups = documentGroups.length > 0;
+                    const series = useGroups
+                      ? documentGroups.map((g) => ({
+                          id: g.id,
+                          label: g.name,
+                          color: g.color,
+                          docIds: new Set(g.documentIds),
+                        }))
+                      : qualitative.documents.slice(0, 5).map((d, i) => ({
+                          id: d.id,
+                          label: d.title,
+                          color: CODE_PALETTE[i % CODE_PALETTE.length],
+                          docIds: new Set([d.id]),
+                        }));
+
+                    const topCodes = codeFreqs.slice(0, 8).map((f) => f.code);
+                    if (topCodes.length === 0 || series.length === 0) {
+                      return (
+                        <p className="text-xs text-slate-400 py-8 text-center">
+                          Tambahkan kode dan dokumen/grup terlebih dahulu untuk melihat chart perbandingan.
+                        </p>
+                      );
+                    }
+
+                    const rows = topCodes.map((code) => {
+                      const vals = series.map((s) =>
+                        qualitative.quotations.filter(
+                          (q) => q.codeIds.includes(code.id) && s.docIds.has(q.documentId)
+                        ).length
+                      );
+                      return { code, vals, sum: vals.reduce((a, b) => a + b, 0) };
+                    });
+                    const maxCell = Math.max(1, ...rows.flatMap((r) => r.vals));
+
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <span className="text-slate-500">
+                            {useGroups ? 'Kelompok Dokumen:' : 'Perbandingan Dokumen (Top 5):'}
+                          </span>
+                          {series.map((s) => (
+                            <span key={s.id} className="inline-flex items-center gap-1.5 font-medium">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs"
+                                style={{ backgroundColor: s.color }}
+                              />
+                              <span className="truncate max-w-40">{s.label}</span>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="space-y-3">
+                          {rows.map((r) => (
+                            <div key={r.code.id} className="space-y-1 text-xs">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                  {r.code.name}
+                                </span>
+                                <span className="font-mono tabular-nums text-slate-500">
+                                  Total: {r.sum}
+                                </span>
+                              </div>
+                              <div className="space-y-1 pl-2 border-l-2 border-stone-200 dark:border-slate-700">
+                                {series.map((s, sIdx) => {
+                                  const v = r.vals[sIdx];
+                                  return (
+                                    <div key={s.id} className="flex items-center gap-2">
+                                      <span className="w-28 truncate text-[11px] text-slate-500">
+                                        {s.label}
+                                      </span>
+                                      <div className="flex-1 h-2.5 rounded-full bg-stone-100 dark:bg-slate-800 overflow-hidden">
+                                        <div
+                                          className="h-full rounded-full transition-all"
+                                          style={{
+                                            width: `${(v / maxCell) * 100}%`,
+                                            backgroundColor: s.color,
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="w-8 text-right font-mono text-[11px] tabular-nums font-semibold">
+                                        {v}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const chartItems: { id: string; label: string; value: number; color: string }[] =
+                    chartMetric === 'code_freq'
+                      ? codeFreqs.slice(0, 12).map(({ code, count }) => ({
+                          id: code.id,
+                          label: code.name,
+                          value: count,
+                          color: code.color,
+                        }))
+                      : chartMetric === 'doc_quotes'
+                        ? qualitative.documents.slice(0, 12).map((d, idx) => ({
+                            id: d.id,
+                            label: d.title,
+                            value: qualitative.quotations.filter((q) => q.documentId === d.id).length,
+                            color: CODE_PALETTE[idx % CODE_PALETTE.length],
+                          }))
+                        : computeWordFrequencies(qualitative, 12).map((w, idx) => ({
+                            id: w.word,
+                            label: w.word,
+                            value: w.count,
+                            color: CODE_PALETTE[idx % CODE_PALETTE.length],
+                          }));
+
+                  if (chartItems.length === 0) {
+                    return (
+                      <p className="text-xs text-slate-400 py-8 text-center">
+                        Belum ada data yang cukup untuk divisualisasikan pada chart ini.
+                      </p>
+                    );
+                  }
+
+                  const maxVal = Math.max(1, ...chartItems.map((i) => i.value));
+                  const totalVal = Math.max(1, chartItems.reduce((acc, i) => acc + i.value, 0));
+
+                  if (chartType === 'bar_h') {
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2.5">
+                        {chartItems.map((item) => {
+                          const pct = Math.round((item.value / totalVal) * 100);
+                          return (
+                            <div key={item.id} className="space-y-1 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium truncate text-slate-800 dark:text-slate-100">
+                                  {item.label}
+                                </span>
+                                <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                  {item.value} ({pct}%)
+                                </span>
+                              </div>
+                              <div className="h-2.5 rounded-full bg-stone-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full transition-all"
+                                  style={{
+                                    width: `${(item.value / maxVal) * 100}%`,
+                                    backgroundColor: item.color,
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
+                  if (chartType === 'bar_v') {
+                    const svgW = Math.max(560, chartItems.length * 64 + 60);
+                    const svgH = 260;
+                    const plotTop = 26;
+                    const plotBottom = 200;
+                    const plotH = plotBottom - plotTop;
+                    const barW = Math.min(36, Math.max(18, (svgW - 80) / chartItems.length - 18));
+
+                    return (
+                      <div className="overflow-x-auto">
+                        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full min-w-[520px] h-64">
+                          {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+                            const y = plotBottom - t * plotH;
+                            const tickVal = Math.round(maxVal * t);
+                            return (
+                              <g key={t}>
+                                <line
+                                  x1="40"
+                                  y1={y}
+                                  x2={svgW - 16}
+                                  y2={y}
+                                  className="stroke-stone-200 dark:stroke-slate-800"
+                                  strokeDasharray={t === 0 ? undefined : '3 3'}
+                                />
+                                <text
+                                  x="34"
+                                  y={y + 3}
+                                  textAnchor="end"
+                                  fontSize="9"
+                                  className="fill-slate-400 font-mono"
+                                >
+                                  {tickVal}
+                                </text>
+                              </g>
+                            );
+                          })}
+                          {chartItems.map((item, idx) => {
+                            const slotW = (svgW - 60) / chartItems.length;
+                            const cx = 46 + idx * slotW + slotW / 2;
+                            const h = (item.value / maxVal) * plotH;
+                            const y = plotBottom - h;
+                            return (
+                              <g key={item.id}>
+                                <rect
+                                  x={cx - barW / 2}
+                                  y={y}
+                                  width={barW}
+                                  height={Math.max(2, h)}
+                                  rx="4"
+                                  fill={item.color}
+                                />
+                                <text
+                                  x={cx}
+                                  y={Math.max(14, y - 5)}
+                                  textAnchor="middle"
+                                  fontSize="10"
+                                  fontWeight="700"
+                                  className="fill-slate-700 dark:fill-slate-200 font-mono"
+                                >
+                                  {item.value}
+                                </text>
+                                <text
+                                  x={cx}
+                                  y={plotBottom + 14}
+                                  textAnchor="end"
+                                  transform={`rotate(-22 ${cx} ${plotBottom + 14})`}
+                                  fontSize="9.5"
+                                  className="fill-slate-600 dark:fill-slate-300"
+                                >
+                                  {item.label.length > 13 ? `${item.label.slice(0, 12)}…` : item.label}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+                    );
+                  }
+
+                  // Donut Chart
+                  const radius = 72;
+                  const circumference = 2 * Math.PI * radius;
+                  let accLen = 0;
+
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+                      <div className="md:col-span-5 flex justify-center">
+                        <svg viewBox="0 0 210 210" className="w-48 h-48">
+                          <circle
+                            cx="105"
+                            cy="105"
+                            r={radius}
+                            fill="none"
+                            strokeWidth="26"
+                            className="stroke-stone-100 dark:stroke-slate-800"
+                          />
+                          {chartItems.map((item) => {
+                            const segLen = (item.value / totalVal) * circumference;
+                            const offset = -accLen;
+                            accLen += segLen;
+                            return (
+                              <circle
+                                key={item.id}
+                                cx="105"
+                                cy="105"
+                                r={radius}
+                                fill="none"
+                                stroke={item.color}
+                                strokeWidth="26"
+                                strokeDasharray={`${segLen} ${circumference}`}
+                                strokeDashoffset={offset}
+                                transform="rotate(-90 105 105)"
+                              />
+                            );
+                          })}
+                          <text
+                            x="105"
+                            y="101"
+                            textAnchor="middle"
+                            fontSize="20"
+                            fontWeight="800"
+                            className="fill-slate-900 dark:fill-white font-mono"
+                          >
+                            {totalVal}
+                          </text>
+                          <text
+                            x="105"
+                            y="118"
+                            textAnchor="middle"
+                            fontSize="10"
+                            className="fill-slate-500 dark:fill-slate-400"
+                          >
+                            Total Kemunculan
+                          </text>
+                        </svg>
+                      </div>
+                      <div className="md:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        {chartItems.map((item) => {
+                          const pct = ((item.value / totalVal) * 100).toFixed(1);
+                          return (
+                            <div
+                              key={item.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 dark:border-slate-800 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                  style={{ backgroundColor: item.color }}
+                                />
+                                <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                                  {item.label}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                {item.value} ({pct}%)
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">

@@ -878,87 +878,298 @@ export async function exportQualitativeToDocxBytes(
 // NETWORK VIEW AUTO-LAYOUT & AUTOMATIC LOCAL RELATION INFERENCE
 // ============================================================================
 
+export interface NetworkLayoutBounds {
+  width: number;
+  height: number;
+  paddingX?: number;
+  paddingY?: number;
+}
+
 export function computeAutoNetworkLayout(
-  codes: QualCode[]
+  codes: QualCode[],
+  relations: QualCodeRelation[] = [],
+  bounds?: NetworkLayoutBounds
 ): Record<string, { x: number; y: number }> {
   const positions: Record<string, { x: number; y: number }> = {};
   if (codes.length === 0) return positions;
 
-  const MIN_X = 88;
-  const MAX_X = 552;
-  const MIN_Y = 34;
-  const MAX_Y = 346;
+  const isWide = Boolean(bounds && bounds.width > 700);
+  const MIN_X = bounds ? (bounds.paddingX ?? 116) : 88;
+  const MAX_X = bounds ? bounds.width - (bounds.paddingX ?? 116) : 552;
+  const MIN_Y = bounds ? (bounds.paddingY ?? 64) : 34;
+  const MAX_Y = bounds ? bounds.height - (bounds.paddingY ?? 64) : 346;
+  const MIN_DX = isWide ? 206 : 172;
+  const MIN_DY = isWide ? 78 : 56;
+
   const clamp = (val: number, min: number, max: number) =>
     Math.round(Math.max(min, Math.min(max, val)));
 
+  const usableW = Math.max(120, MAX_X - MIN_X);
+  const usableH = Math.max(100, MAX_Y - MIN_Y);
+  const cxCenter = MIN_X + usableW / 2;
+  const cyCenter = MIN_Y + usableH / 2;
+
+  if (codes.length === 1) {
+    positions[codes[0].id] = { x: Math.round(cxCenter), y: Math.round(cyCenter) };
+    return positions;
+  }
+
   const idSet = new Set(codes.map((c) => c.id));
-  const roots = codes.filter((c) => !c.parentId || !idSet.has(c.parentId));
-  const childrenMap = new Map<string, QualCode[]>();
+  const codeById = new Map(codes.map((c) => [c.id, c]));
+
+  // Build effective directed + undirected edges from both relations and parentId links
+  const outNeighbors = new Map<string, Set<string>>();
+  const inNeighbors = new Map<string, Set<string>>();
+  const allNeighbors = new Map<string, Set<string>>();
+
   for (const c of codes) {
-    if (c.parentId && idSet.has(c.parentId)) {
-      const arr = childrenMap.get(c.parentId) ?? [];
-      arr.push(c);
-      childrenMap.set(c.parentId, arr);
+    outNeighbors.set(c.id, new Set());
+    inNeighbors.set(c.id, new Set());
+    allNeighbors.set(c.id, new Set());
+  }
+
+  const addEdge = (fromId: string, toId: string, directed = true) => {
+    if (fromId === toId || !idSet.has(fromId) || !idSet.has(toId)) return;
+    allNeighbors.get(fromId)!.add(toId);
+    allNeighbors.get(toId)!.add(fromId);
+    if (directed) {
+      outNeighbors.get(fromId)!.add(toId);
+      inNeighbors.get(toId)!.add(fromId);
+    }
+  };
+
+  for (const rel of relations) {
+    if (rel.relation === 'associated_with') {
+      addEdge(rel.sourceCodeId, rel.targetCodeId, false);
+    } else if (rel.relation === 'is_part_of') {
+      // Parent anchors sub-themes
+      addEdge(rel.targetCodeId, rel.sourceCodeId, true);
+    } else {
+      addEdge(rel.sourceCodeId, rel.targetCodeId, true);
     }
   }
 
-  const anyHasChildren = roots.some((r) => (childrenMap.get(r.id)?.length ?? 0) > 0);
-  const rootCount = roots.length;
-
-  if (rootCount <= 3) {
-    // Spread roots across horizontal columns so child clusters have breathing room
-    const weights = roots.map((r) => Math.max(1, (childrenMap.get(r.id)?.length ?? 0) + 0.4));
-    const totalWeight = weights.reduce((a, b) => a + b, 0);
-    let cursor = MIN_X;
-    const usableW = MAX_X - MIN_X;
-
-    roots.forEach((root, idx) => {
-      const span = (weights[idx] / totalWeight) * usableW;
-      const rx = clamp(cursor + span / 2, MIN_X, MAX_X);
-      const ry = anyHasChildren ? 66 : idx % 2 === 0 ? 130 : 250;
-      positions[root.id] = { x: rx, y: ry };
-
-      const children = childrenMap.get(root.id) ?? [];
-      children.forEach((child, cIdx) => {
-        const perRow = Math.min(2, children.length);
-        const row = Math.floor(cIdx / perRow);
-        const col = cIdx % perRow;
-        const itemsInThisRow = Math.min(perRow, children.length - row * perRow);
-        const cx = clamp(rx + (col - (itemsInThisRow - 1) / 2) * 176, MIN_X, MAX_X);
-        const cy = clamp(ry + 122 + row * 74, MIN_Y, MAX_Y);
-        positions[child.id] = { x: cx, y: cy };
-      });
-
-      cursor += span;
-    });
-  } else {
-    // Multi-row balanced grid for 4+ top-level codes
-    const ordered: QualCode[] = [];
-    roots.forEach((r) => {
-      ordered.push(r);
-      const kids = childrenMap.get(r.id) ?? [];
-      kids.forEach((k) => ordered.push(k));
-    });
-    const cols = 3;
-    const rows = Math.max(2, Math.ceil(ordered.length / cols));
-    const xCols = [104, 320, 536];
-    ordered.forEach((node, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      const ry = clamp(
-        MIN_Y + ((row + 0.5) / rows) * (MAX_Y - MIN_Y),
-        MIN_Y,
-        MAX_Y
-      );
-      positions[node.id] = { x: xCols[col], y: ry };
-    });
+  for (const c of codes) {
+    if (c.parentId && idSet.has(c.parentId)) {
+      addEdge(c.parentId, c.id, true);
+    }
   }
 
-  // Deterministic bounding-box collision resolution pass (node size 156x40 -> min gap 172x56)
+  const connectedNodes = codes.filter((c) => (allNeighbors.get(c.id)?.size ?? 0) > 0);
+  const isolatedNodes = codes.filter((c) => (allNeighbors.get(c.id)?.size ?? 0) === 0);
+
+  // Assign topological/causal layers to connected nodes so networks flow left-to-right or hub-outward
+  const nodeLayer = new Map<string, number>();
+  const numLayers =
+    connectedNodes.length <= 3 ? Math.max(2, connectedNodes.length) : connectedNodes.length <= 8 ? 3 : 4;
+
+  if (connectedNodes.length > 0) {
+    const hasDirected = connectedNodes.some(
+      (c) => (outNeighbors.get(c.id)?.size ?? 0) > 0 || (inNeighbors.get(c.id)?.size ?? 0) > 0
+    );
+
+    if (hasDirected) {
+      // Compute longest-path depth from pure sources (in-degree 0 or highest out - in balance)
+      const depthMap = new Map<string, number>();
+      const sources = connectedNodes
+        .filter((c) => (inNeighbors.get(c.id)?.size ?? 0) === 0)
+        .map((c) => c.id);
+
+      const queue: string[] = [...sources];
+      for (const s of sources) depthMap.set(s, 0);
+
+      // Guard against cycles with bounded iterations
+      let steps = 0;
+      const maxSteps = connectedNodes.length * connectedNodes.length + 10;
+      while (queue.length > 0 && steps < maxSteps) {
+        steps++;
+        const curr = queue.shift()!;
+        const currD = depthMap.get(curr) ?? 0;
+        for (const nxt of outNeighbors.get(curr) ?? []) {
+          const nextD = Math.min(numLayers - 1, currD + 1);
+          if ((depthMap.get(nxt) ?? -1) < nextD && nextD <= numLayers - 1) {
+            depthMap.set(nxt, nextD);
+            queue.push(nxt);
+          }
+        }
+      }
+
+      for (const c of connectedNodes) {
+        if (!depthMap.has(c.id)) {
+          const outDeg = outNeighbors.get(c.id)?.size ?? 0;
+          const inDeg = inNeighbors.get(c.id)?.size ?? 0;
+          if (outDeg > inDeg) depthMap.set(c.id, 0);
+          else if (inDeg > outDeg) depthMap.set(c.id, numLayers - 1);
+          else depthMap.set(c.id, Math.floor((numLayers - 1) / 2));
+        }
+        nodeLayer.set(c.id, Math.min(numLayers - 1, depthMap.get(c.id) ?? 0));
+      }
+    } else {
+      // Pure undirected network: place highest-degree hubs in center layer, spokes flanking left/right
+      const sortedByDeg = [...connectedNodes].sort(
+        (a, b) => (allNeighbors.get(b.id)?.size ?? 0) - (allNeighbors.get(a.id)?.size ?? 0)
+      );
+      const midLayer = Math.floor(numLayers / 2);
+      sortedByDeg.forEach((c, idx) => {
+        if (idx === 0 || (sortedByDeg.length > 4 && idx === 1)) {
+          nodeLayer.set(c.id, midLayer);
+        } else {
+          nodeLayer.set(c.id, idx % 2 === 0 ? 0 : numLayers - 1);
+        }
+      });
+    }
+
+    // Group into layers & perform barycenter vertical ordering to minimize edge crossings
+    const layers: string[][] = Array.from({ length: numLayers }, () => []);
+    for (const c of connectedNodes) {
+      const l = nodeLayer.get(c.id) ?? 0;
+      layers[l].push(c.id);
+    }
+
+    // Remove completely empty layers cleanly
+    const activeLayers = layers.filter((arr) => arr.length > 0);
+    const layerCount = activeLayers.length;
+
+    // Initial vertical placement
+    activeLayers.forEach((layerIds, lIdx) => {
+      const xRatio = layerCount === 1 ? 0.5 : lIdx / (layerCount - 1);
+      const lx = MIN_X + xRatio * usableW;
+      const verticalSpread = isolatedNodes.length > 0 ? usableH * 0.78 : usableH;
+      const topOffset = MIN_Y + (usableH - verticalSpread) * 0.25;
+      layerIds.forEach((id, rIdx) => {
+        const yRatio = layerIds.length === 1 ? 0.5 : (rIdx + 0.5) / layerIds.length;
+        // Stagger slightly per column so horizontal edges don't overlap labels
+        const stagger = layerCount > 2 && lIdx % 2 === 1 ? (isWide ? 18 : 10) : 0;
+        positions[id] = {
+          x: clamp(lx, MIN_X, MAX_X),
+          y: clamp(topOffset + yRatio * verticalSpread + stagger, MIN_Y, MAX_Y),
+        };
+      });
+    });
+
+    // 4-pass Sugiyama barycenter sweep
+    for (let pass = 0; pass < 4; pass++) {
+      for (let lIdx = 0; lIdx < layerCount; lIdx++) {
+        const layerIds = activeLayers[lIdx];
+        if (layerIds.length <= 1) continue;
+        layerIds.sort((aId, bId) => {
+          const avgNeighborY = (id: string) => {
+            const nbrs = Array.from(allNeighbors.get(id) ?? []).filter((n) => positions[n]);
+            if (nbrs.length === 0) return positions[id].y;
+            return nbrs.reduce((sum, n) => sum + positions[n].y, 0) / nbrs.length;
+          };
+          return avgNeighborY(aId) - avgNeighborY(bId);
+        });
+        const verticalSpread = isolatedNodes.length > 0 ? usableH * 0.78 : usableH;
+        const topOffset = MIN_Y + (usableH - verticalSpread) * 0.25;
+        layerIds.forEach((id, rIdx) => {
+          const yRatio = (rIdx + 0.5) / layerIds.length;
+          positions[id].y = clamp(topOffset + yRatio * verticalSpread, MIN_Y, MAX_Y);
+        });
+      }
+    }
+  }
+
+  // Place isolated (unlinked) codes in a peripheral arc / bottom zone so connected network remains clear
+  if (isolatedNodes.length > 0) {
+    if (connectedNodes.length === 0) {
+      // No relations yet: organize by hierarchy clusters radially instead of a sequential codebook list
+      const roots = codes.filter((c) => !c.parentId || !idSet.has(c.parentId));
+      const kidsByParent = new Map<string, QualCode[]>();
+      for (const c of codes) {
+        if (c.parentId && idSet.has(c.parentId)) {
+          const list = kidsByParent.get(c.parentId) ?? [];
+          list.push(c);
+          kidsByParent.set(c.parentId, list);
+        }
+      }
+
+      const rootCount = Math.max(1, roots.length);
+      const radiusX = usableW * (rootCount <= 2 ? 0.3 : 0.36);
+      const radiusY = usableH * (rootCount <= 2 ? 0.2 : 0.32);
+
+      roots.forEach((root, idx) => {
+        const angle = (idx / rootCount) * Math.PI * 2 - Math.PI / 2;
+        const rx =
+          rootCount === 1
+            ? cxCenter
+            : clamp(cxCenter + Math.cos(angle) * radiusX, MIN_X, MAX_X);
+        const ry =
+          rootCount === 1
+            ? MIN_Y + usableH * 0.24
+            : clamp(cyCenter + Math.sin(angle) * radiusY, MIN_Y, MAX_Y);
+        positions[root.id] = { x: Math.round(rx), y: Math.round(ry) };
+
+        const children = kidsByParent.get(root.id) ?? [];
+        children.forEach((child, cIdx) => {
+          const spreadAngle =
+            angle + ((cIdx - (children.length - 1) / 2) * 0.55);
+          const distX = isWide ? 195 : 155;
+          const distY = isWide ? 115 : 95;
+          const cx = clamp(rx + Math.cos(spreadAngle) * distX * (rootCount === 1 ? 0.9 : 0.7), MIN_X, MAX_X);
+          const cy = clamp(
+            ry + (rootCount === 1 ? 110 : Math.sin(spreadAngle) * distY),
+            MIN_Y,
+            MAX_Y
+          );
+          positions[child.id] = { x: Math.round(cx), y: Math.round(cy) };
+        });
+      });
+    } else {
+      // Tuck unlinked nodes cleanly along bottom peripheral shelf
+      const perRow = Math.max(1, Math.min(isolatedNodes.length, Math.floor(usableW / MIN_DX) || 2));
+      isolatedNodes.forEach((node, idx) => {
+        const col = idx % perRow;
+        const row = Math.floor(idx / perRow);
+        const itemsInRow = Math.min(perRow, isolatedNodes.length - row * perRow);
+        const xStart = cxCenter - ((itemsInRow - 1) * MIN_DX) / 2;
+        positions[node.id] = {
+          x: clamp(xStart + col * MIN_DX, MIN_X, MAX_X),
+          y: clamp(MAX_Y - row * (MIN_DY + 8), MIN_Y, MAX_Y),
+        };
+      });
+    }
+  }
+
+  // Spring-attraction refinement for connected neighbors (keeps linked nodes cohesive)
+  if (connectedNodes.length >= 2) {
+    const idealLen = isWide ? 270 : 185;
+    for (let step = 0; step < 32; step++) {
+      const disp = new Map<string, { dx: number; dy: number }>();
+      for (const c of connectedNodes) disp.set(c.id, { dx: 0, dy: 0 });
+
+      for (const c of connectedNodes) {
+        const p1 = positions[c.id];
+        for (const nbrId of allNeighbors.get(c.id) ?? []) {
+          const p2 = positions[nbrId];
+          if (!p1 || !p2) continue;
+          const vx = p2.x - p1.x;
+          const vy = p2.y - p1.y;
+          const dist = Math.hypot(vx, vy) || 1;
+          if (dist > idealLen) {
+            const pull = ((dist - idealLen) / dist) * 0.08;
+            disp.get(c.id)!.dx += vx * pull;
+            disp.get(c.id)!.dy += vy * pull;
+          }
+        }
+      }
+
+      for (const c of connectedNodes) {
+        const d = disp.get(c.id)!;
+        // Preserve horizontal causal direction mostly, refine Y & slight X
+        const code = codeById.get(c.id);
+        const pullX = code && (outNeighbors.get(c.id)?.size ?? 0) > 0 && (inNeighbors.get(c.id)?.size ?? 0) === 0 ? 0.3 : 0.55;
+        positions[c.id] = {
+          x: clamp(positions[c.id].x + d.dx * pullX, MIN_X, MAX_X),
+          y: clamp(positions[c.id].y + d.dy * 0.75, MIN_Y, MAX_Y),
+        };
+      }
+    }
+  }
+
+  // Deterministic bounding-box collision resolution pass (zero overlapping cards)
   const keys = Object.keys(positions);
-  const MIN_DX = 172;
-  const MIN_DY = 56;
-  for (let iter = 0; iter < 80; iter++) {
+  for (let iter = 0; iter < 100; iter++) {
     let moved = false;
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) {
@@ -970,7 +1181,7 @@ export function computeAutoNetworkLayout(
         const oy = MIN_DY - Math.abs(dy);
         if (ox > 0 && oy > 0) {
           moved = true;
-          if (ox < oy * 2.2) {
+          if (ox < oy * 2.1) {
             const dir = dx === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dx);
             const push = ox / 2 + 1;
             a.x = clamp(a.x - dir * push, MIN_X, MAX_X);
@@ -991,13 +1202,15 @@ export function computeAutoNetworkLayout(
 }
 
 const BARRIER_CUES =
-  /(hambatan|kendala|masalah|biaya|antrean|jarak|jauh|mahal|susah|sulit|stigma|keluhan|kekhawatiran|risiko|kurang|terbatas|barrier|cost|delay|lack|burden)/i;
+  /(hambatan|kendala|masalah|biaya|antrean|jarak|jauh|mahal|susah|sulit|stigma|keluhan|kekhawatiran|risiko|kurang|terbatas|minim|lambat|lemah|barrier|cost|delay|lack|burden)/i;
+const CAUSE_CUES =
+  /(penyebab|pemicu|faktor|akar|akibat|trigger|driver|karena|memicu|menyebabkan|kemiskinan|beban|tekanan)/i;
 const SUPPORT_CUES =
-  /(dukungan|dukung|kader|ramah|solusi|bantuan|edukasi|peran|kepercayaan|akses|kualitas|layanan|fasilitas|mitigasi|support|trust|friendly|care|assist|enable|positif|bagus)/i;
+  /(dukungan|dukung|kader|ramah|solusi|bantuan|edukasi|peran|kepercayaan|akses|kualitas|layanan|fasilitas|mitigasi|kolaborasi|pelatihan|support|trust|friendly|care|assist|enable|positif|bagus|strategi|program)/i;
 const OUTCOME_CUES =
-  /(kepatuhan|keputusan|perilaku|dampak|hasil|kepuasan|keterlibatan|partisipasi|minat|outcome|decision|behavior|compliance|impact|adherence)/i;
+  /(kepatuhan|keputusan|perilaku|dampak|hasil|kepuasan|keterlibatan|partisipasi|minat|adopsi|keberhasilan|kesembuhan|outcome|decision|behavior|compliance|impact|adherence)/i;
 const TENSION_CUES =
-  /(kontras|meski|namun|tetapi|walau|bertentangan|issue|tension|contrast|despite|however|contradict)/i;
+  /(kontras|meski|namun|tetapi|walau|bertentangan|menghambat|konflik|issue|tension|contrast|despite|however|contradict)/i;
 
 export function inferLocalCodeRelations(
   qual: QualitativeWorkspaceData
@@ -1046,7 +1259,7 @@ export function inferLocalCodeRelations(
     }
   }
 
-  // 2. Logic-driven relations from frequency (groundedness), semantic polarity, & co-occurrence
+  // 2. Logic-driven relations from frequency, semantic polarity, causal role & co-occurrence
   const freqMap = new Map<string, number>();
   for (const c of qual.codes) {
     freqMap.set(c.id, qual.quotations.filter((q) => q.codeIds.includes(c.id)).length);
@@ -1078,6 +1291,8 @@ export function inferLocalCodeRelations(
 
       const isBarrierA = BARRIER_CUES.test(textA);
       const isBarrierB = BARRIER_CUES.test(textB);
+      const isCauseA = CAUSE_CUES.test(textA);
+      const isCauseB = CAUSE_CUES.test(textB);
       const isSupportA = SUPPORT_CUES.test(textA);
       const isSupportB = SUPPORT_CUES.test(textB);
       const isOutcomeA = OUTCOME_CUES.test(textA);
@@ -1098,7 +1313,7 @@ export function inferLocalCodeRelations(
           ? `${coCount} kutipan bersama & ${sharedDocs.length} dokumen`
           : `muncul bersama di ${sharedDocs.length} dokumen`;
 
-      // Determine logical direction & relation type
+      // Determine diversified, non-uniform logical relation type & direction
       if (isSupportA && isBarrierB) {
         pushUnique(
           codeA.id,
@@ -1120,19 +1335,29 @@ export function inferLocalCodeRelations(
           strength
         );
       } else if (isOutcomeB && !isOutcomeA) {
+        const rel: QualRelationType = isBarrierA || isCauseA ? 'causes' : isSupportA ? 'supports' : 'influences';
         pushUnique(
           codeA.id,
           codeB.id,
-          isBarrierA ? 'causes' : 'influences',
-          `"${codeA.name}" (${freqA}x) berperan ${isBarrierA ? 'berdampak langsung pada' : 'berpengaruh pada'} "${codeB.name}" (${freqB}x) (${evidenceNote}).`,
+          rel,
+          rel === 'causes'
+            ? `"${codeA.name}" (${freqA}x) menjadi pemicu langsung terhadap "${codeB.name}" (${freqB}x) (${evidenceNote}).`
+            : rel === 'supports'
+              ? `"${codeA.name}" (${freqA}x) memperkuat terwujudnya "${codeB.name}" (${freqB}x) (${evidenceNote}).`
+              : `"${codeA.name}" (${freqA}x) berpengaruh membentuk "${codeB.name}" (${freqB}x) (${evidenceNote}).`,
           strength
         );
       } else if (isOutcomeA && !isOutcomeB) {
+        const rel: QualRelationType = isBarrierB || isCauseB ? 'causes' : isSupportB ? 'supports' : 'influences';
         pushUnique(
           codeB.id,
           codeA.id,
-          isBarrierB ? 'causes' : 'influences',
-          `"${codeB.name}" (${freqB}x) berperan ${isBarrierB ? 'berdampak langsung pada' : 'berpengaruh pada'} "${codeA.name}" (${freqA}x) (${evidenceNote}).`,
+          rel,
+          rel === 'causes'
+            ? `"${codeB.name}" (${freqB}x) menjadi pemicu langsung terhadap "${codeA.name}" (${freqA}x) (${evidenceNote}).`
+            : rel === 'supports'
+              ? `"${codeB.name}" (${freqB}x) memperkuat terwujudnya "${codeA.name}" (${freqA}x) (${evidenceNote}).`
+              : `"${codeB.name}" (${freqB}x) berpengaruh membentuk "${codeA.name}" (${freqA}x) (${evidenceNote}).`,
           strength
         );
       } else if (hasTensionComment) {
@@ -1145,23 +1370,65 @@ export function inferLocalCodeRelations(
           `Ditemukan ketegangan atau kontras makna antara "${src.name}" dan "${tgt.name}" pada ${evidenceNote}.`,
           strength
         );
+      } else if (isSupportA && isSupportB) {
+        const src = freqA >= freqB ? codeA : codeB;
+        const tgt = freqA >= freqB ? codeB : codeA;
+        pushUnique(
+          src.id,
+          tgt.id,
+          'supports',
+          `"${src.name}" dan "${tgt.name}" saling memperkuat sebagai faktor pendukung (${evidenceNote}).`,
+          strength
+        );
+      } else if ((isBarrierA || isCauseA) && isBarrierB) {
+        const src = isCauseA && !isCauseB ? codeA : freqA >= freqB ? codeA : codeB;
+        const tgt = src.id === codeA.id ? codeB : codeA;
+        pushUnique(
+          src.id,
+          tgt.id,
+          'causes',
+          `Kendala "${src.name}" turut memicu atau memperberat "${tgt.name}" (${evidenceNote}).`,
+          strength
+        );
+      } else if (isCauseA && !isCauseB) {
+        pushUnique(
+          codeA.id,
+          codeB.id,
+          'causes',
+          `Faktor pemicu "${codeA.name}" berdampak langsung pada "${codeB.name}" (${evidenceNote}).`,
+          strength
+        );
+      } else if (isCauseB && !isCauseA) {
+        pushUnique(
+          codeB.id,
+          codeA.id,
+          'causes',
+          `Faktor pemicu "${codeB.name}" berdampak langsung pada "${codeA.name}" (${evidenceNote}).`,
+          strength
+        );
       } else if (freqA !== freqB && Math.max(freqA, freqB) >= 2) {
         const dominant = freqA >= freqB ? codeA : codeB;
         const secondary = freqA >= freqB ? codeB : codeA;
         const domFreq = Math.max(freqA, freqB);
         const secFreq = Math.min(freqA, freqB);
+        const domText = dominant.id === codeA.id ? textA : textB;
+        const fallbackRel: QualRelationType = SUPPORT_CUES.test(domText)
+          ? 'supports'
+          : BARRIER_CUES.test(domText)
+            ? 'causes'
+            : 'influences';
         pushUnique(
           dominant.id,
           secondary.id,
-          'influences',
-          `"${dominant.name}" memiliki frekuensi lebih dominan (${domFreq}x vs ${secFreq}x) dan berpengaruh terhadap "${secondary.name}" (${evidenceNote}).`,
+          fallbackRel,
+          `"${dominant.name}" (${domFreq}x) berperan ${fallbackRel === 'supports' ? 'mendukung' : fallbackRel === 'causes' ? 'memicu' : 'membentuk'} dinamika "${secondary.name}" (${secFreq}x) (${evidenceNote}).`,
           strength
         );
-      } else if (coCount > 0) {
+      } else if (coCount > 0 || sharedDocs.length > 0) {
         pushUnique(
           codeA.id,
           codeB.id,
-          isSupportA && isSupportB ? 'supports' : 'associated_with',
+          'associated_with',
           `"${codeA.name}" dan "${codeB.name}" muncul beriringan (${evidenceNote}).`,
           strength
         );
