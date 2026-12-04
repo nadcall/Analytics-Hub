@@ -3,7 +3,7 @@ import { Language } from '../types/project';
 export const translations = {
   id: {
     brandName: 'AnalyticsHub',
-    brandSub: 'nothing. by nad',
+    brandSub: 'nothink by nad',
     localBadge: '100% Lokal',
     localBadgeDesc: 'Data riset tersimpan hanya di perangkat Anda',
     loginTitle: 'Masuk ke Ruang Riset Anda',
@@ -18,7 +18,7 @@ export const translations = {
     switchToSignUp: 'Belum punya profil? Daftar di sini',
     switchToSignIn: 'Sudah punya profil? Masuk di sini',
     localQuickEnter: 'Masuk Mode Lokal (Tanpa Akun Cloud)',
-    authProviderNote: 'Auth-only (Profil Lokal IndexedDB · Mendukung Clerk / Supabase Auth)',
+    authProviderNote: 'Profil Lokal IndexedDB · nothink by nad',
     hubGreeting: 'Selamat datang kembali',
     hubSubtitle:
       'Pilih ruang riset Anda atau buka proyek .nad tersimpan langsung dari perangkat.',
@@ -70,7 +70,7 @@ export const translations = {
   },
   en: {
     brandName: 'AnalyticsHub',
-    brandSub: 'nothing. by nad',
+    brandSub: 'nothink by nad',
     localBadge: '100% Local',
     localBadgeDesc: 'Research data stays strictly on your device',
     loginTitle: 'Sign in to Your Research Space',
@@ -85,7 +85,7 @@ export const translations = {
     switchToSignUp: 'Need a profile? Register here',
     switchToSignIn: 'Already have a profile? Sign in',
     localQuickEnter: 'Continue in Local Mode (Offline Profile)',
-    authProviderNote: 'Auth-only (Local IndexedDB Profile · Supports Clerk / Supabase Auth)',
+    authProviderNote: 'Local IndexedDB Profile · nothink by nad',
     hubGreeting: 'Welcome back',
     hubSubtitle:
       'Choose your research workspace or open a local .nad project from disk.',

@@ -142,7 +142,7 @@ export interface SavedAnalysisRecord {
 export interface NadManifest {
   formatVersion: string;
   app: 'AnalyticsHub';
-  brand: 'nothing. by nad';
+  brand: 'nothink by nad' | 'nothing. by nad';
   projectId: string;
   projectType: ProjectType;
   name: string;

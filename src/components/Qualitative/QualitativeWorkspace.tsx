@@ -7,7 +7,6 @@ import {
   Tag,
   Network,
   Search,
-  Sparkles,
   BookOpen,
   Download,
   Trash2,
@@ -1716,7 +1715,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 : 'border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Wand2 className="w-3.5 h-3.5" />
             <span>{lang === 'id' ? 'Asisten AI' : 'AI Assistant'}</span>
           </button>
 
@@ -2046,7 +2045,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           }}
                           className="w-full px-3 py-1.5 text-left flex items-center gap-2 font-semibold text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 disabled:opacity-40"
                         >
-                          <Sparkles className="w-3 h-3" />
+                          <Tag className="w-3 h-3" />
                           <span>Auto-Coding Semua Dokumen</span>
                         </button>
                         <button
@@ -2117,7 +2116,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       />
                       <div className="absolute bottom-4 left-5 right-5 text-white">
                         <div className="text-[11px] font-medium text-teal-200">
-                          {lang === 'id' ? 'Panduan Riset Kualitatif · nothing. by nad' : 'Qualitative Guide'}
+                          {lang === 'id' ? 'Panduan Riset Kualitatif · nothink by nad' : 'Qualitative Guide · nothink by nad'}
                         </div>
                         <h2 className="font-display text-lg sm:text-xl font-bold mt-0.5">
                           {lang === 'id' ? 'Mulai Analisis Wawancara & Dokumen' : 'Start Interview & Document Analysis'}
@@ -2126,10 +2125,10 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     </div>
 
                     <div className="p-5 sm:p-6 space-y-5">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                        <div className="p-3 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200/80 dark:border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-stone-200 dark:divide-slate-800 text-xs">
+                        <div className="py-2 sm:py-0 sm:pr-4">
                           <div className="font-display font-bold text-[#0F766E] dark:text-teal-400">
-                            1. Masukkan Dokumen
+                            01. Masukkan Dokumen
                           </div>
                           <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                             {lang === 'id'
@@ -2137,9 +2136,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                               : 'Write interview transcripts or multi-import PDF, DOCX, and TXT files.'}
                           </p>
                         </div>
-                        <div className="p-3 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200/80 dark:border-slate-800">
+                        <div className="py-2 sm:py-0 sm:px-4">
                           <div className="font-display font-bold text-[#0F766E] dark:text-teal-400">
-                            2. Tandai Kutipan
+                            02. Tandai Kutipan
                           </div>
                           <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                             {lang === 'id'
@@ -2147,9 +2146,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                               : 'Highlight text to open coding pop-up, or run AI across all files.'}
                           </p>
                         </div>
-                        <div className="p-3 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200/80 dark:border-slate-800">
+                        <div className="py-2 sm:py-0 sm:pl-4">
                           <div className="font-display font-bold text-[#0F766E] dark:text-teal-400">
-                            3. Network & Laporan
+                            03. Network & Laporan
                           </div>
                           <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                             {lang === 'id'
@@ -2223,7 +2222,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100/70 disabled:opacity-40"
                         >
-                          <Sparkles className="w-3.5 h-3.5" />
+                          <Tag className="w-3.5 h-3.5" />
                           <span>
                             {lang === 'id' ? 'Coding Sesuai Codebook (AI)' : 'Auto-Code by Codebook'}
                           </span>
@@ -2563,7 +2562,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 disabled:opacity-40"
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
+                      <Network className="w-3.5 h-3.5" />
                       <span>AI Bangun Logika Network</span>
                     </button>
 
@@ -4015,7 +4014,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             >
             <div className="px-4 py-3 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-500" />
+                <Wand2 className="w-4 h-4 text-amber-500" />
                 <span className="font-display text-xs font-bold">
                   Asisten AI Gemini (Kunci Anda Sendiri)
                 </span>
@@ -4044,7 +4043,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   className="w-full rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono"
                 />
                 <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Kunci API Anda TIDAK pernah disimpan di server atau di file .nad, hanya diteruskan saat fitur AI dipicu.
+                  Semua data bersifat lokal dan kami tidak menyimpan data Anda. Kunci API Anda tidak disimpan di server atau di file .nad. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI.
                 </p>
               </div>
 
@@ -4067,7 +4066,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       <span>
                         Auto-Coding Semua Dokumen Sesuai Codebook ({qualitative.documents.length})
                       </span>
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <Tag className="w-3.5 h-3.5 shrink-0" />
                     </button>
                     <button
                       type="button"
@@ -4090,7 +4089,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   <span>
                     Temukan Kode Baru (Semua Dokumen · {qualitative.documents.length})
                   </span>
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  <Tag className="w-3.5 h-3.5 text-amber-500" />
                 </button>
                 <button
                   type="button"
@@ -4464,6 +4463,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   placeholder="AIzaSy... (hanya di sesi tab browser)"
                   className="w-full rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono"
                 />
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                  Semua data bersifat lokal &amp; kami tidak menyimpan data Anda. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data bocor ke layanan AI.
+                </p>
               </div>
             )}
 
@@ -4558,7 +4560,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   onClick={() => callGeminiQualitative('generate_codebook')}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-40"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Wand2 className="w-3.5 h-3.5" />
                   <span>{aiLoading ? 'Menyusun Codebook...' : 'Buat Draf Codebook'}</span>
                 </button>
               </div>
@@ -4585,7 +4587,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         onClick={() => applyGeneratedCodebook(true)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59]"
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
+                        <Tag className="w-3.5 h-3.5" />
                         <span>Terapkan &amp; Coding Dokumen</span>
                       </button>
                     )}

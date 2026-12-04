@@ -215,7 +215,7 @@ export const Sidebar: React.FC<Props> = ({
         <button
           type="button"
           onClick={onOpenPrivacyModal}
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#0F766E] dark:text-teal-400 bg-teal-50/70 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/50 hover:bg-teal-100/70 dark:hover:bg-teal-900/50 transition-colors"
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#0F766E] dark:text-teal-400 hover:bg-stone-100 dark:hover:bg-slate-800 transition-colors"
           title={t(lang, 'localBadgeDesc')}
         >
           <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -265,7 +265,7 @@ export const Sidebar: React.FC<Props> = ({
 
         {!collapsed && (
           <div className="px-1.5 pt-1 text-[11px] text-slate-400 dark:text-slate-500">
-            nothing. by nad
+            nothink by nad
           </div>
         )}
       </div>

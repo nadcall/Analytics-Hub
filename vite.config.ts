@@ -15,7 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'nad-file-icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'AnalyticsHub — nothing. by nad',
+          name: 'AnalyticsHub — nothink by nad',
           short_name: 'AnalyticsHub',
           description:
             'Workspace analisis riset all-in-one 100% lokal di browser dengan dukungan file .nad.',

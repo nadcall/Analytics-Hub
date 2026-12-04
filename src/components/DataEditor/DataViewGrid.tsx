@@ -79,7 +79,7 @@ export const DataViewGrid: React.FC<Props> = ({
             />
             <div className="absolute bottom-4 left-5 right-5 text-white">
               <div className="text-[11px] font-medium text-teal-200">
-                {lang === 'id' ? 'Panduan Riset Kuantitatif · nothing. by nad' : 'Quantitative Guide'}
+                {lang === 'id' ? 'Panduan Riset Kuantitatif · nothink by nad' : 'Quantitative Guide · nothink by nad'}
               </div>
               <h3 className="font-display text-lg sm:text-xl font-bold mt-0.5">
                 {lang === 'id' ? 'Siapkan Data Penelitian Anda' : 'Prepare Your Research Dataset'}
@@ -88,10 +88,10 @@ export const DataViewGrid: React.FC<Props> = ({
           </div>
 
           <div className="p-5 sm:p-6 space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200/80 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-stone-200 dark:divide-slate-800 text-xs">
+              <div className="py-2 sm:py-0 sm:pr-4">
                 <div className="font-display font-bold text-[#0F766E] dark:text-teal-400">
-                  1. Masukkan Data
+                  01. Masukkan Data
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                   {lang === 'id'
@@ -99,9 +99,9 @@ export const DataViewGrid: React.FC<Props> = ({
                     : 'Import Excel, CSV, SPSS, Stata, or add columns manually.'}
                 </p>
               </div>
-              <div className="p-3 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200/80 dark:border-slate-800">
+              <div className="py-2 sm:py-0 sm:px-4">
                 <div className="font-display font-bold text-[#0F766E] dark:text-teal-400">
-                  2. Rapikan Variabel
+                  02. Rapikan Variabel
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                   {lang === 'id'
@@ -109,9 +109,9 @@ export const DataViewGrid: React.FC<Props> = ({
                     : 'Set value labels, filter cases, or compute totals.'}
                 </p>
               </div>
-              <div className="p-3 rounded-xl bg-[#FBFBF9] dark:bg-slate-950 border border-stone-200/80 dark:border-slate-800">
+              <div className="py-2 sm:py-0 sm:pl-4">
                 <div className="font-display font-bold text-[#0F766E] dark:text-teal-400">
-                  3. Uji Statistik
+                  03. Uji Statistik
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
                   {lang === 'id'

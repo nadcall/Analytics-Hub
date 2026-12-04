@@ -56,7 +56,7 @@ async function createApp() {
         apiKey,
         httpOptions: {
           headers: {
-            'User-Agent': 'aistudio-build',
+            'User-Agent': 'nothink-by-nad',
           },
         },
       });

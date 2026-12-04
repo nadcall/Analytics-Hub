@@ -82,7 +82,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
           ? lang === 'id'
             ? 'Penyusun Laporan Penelitian'
             : 'Research Report Builder'
-          : 'nothing. by nad';
+          : 'nothink by nad';
 
   return (
     <header className="relative z-30 bg-white dark:bg-slate-900 border-b border-stone-200 dark:border-slate-800 px-3 sm:px-5 h-14 shrink-0 flex items-center justify-between gap-3">
@@ -155,7 +155,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
         <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span className="font-medium text-[#0F766E] dark:text-teal-300">{moduleQuietLabel}</span>
           <span aria-hidden="true">·</span>
-          <span>nothing. by nad</span>
+          <span>nothink by nad</span>
         </div>
       )}
 

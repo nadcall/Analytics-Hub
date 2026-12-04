@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   FileText,
-  Sparkles,
   Download,
   Copy,
   Check,
@@ -429,7 +428,7 @@ export const ReportWorkspace: React.FC<Props> = ({
             onClick={handleGenerateWithGemini}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 disabled:opacity-50"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <FileText className="w-3.5 h-3.5" />
             <span>
               {aiLoading
                 ? lang === 'id'
@@ -538,6 +537,9 @@ export const ReportWorkspace: React.FC<Props> = ({
           >
             Selesai
           </button>
+          <span className="w-full text-[11px] text-amber-800 dark:text-amber-300">
+            Semua data bersifat lokal dan kami tidak menyimpan data Anda. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI.
+          </span>
         </div>
       )}
 

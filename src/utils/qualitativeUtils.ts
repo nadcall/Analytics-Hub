@@ -793,7 +793,7 @@ export async function exportQualitativeToDocxBytes(
   paras.push(makeDocxParagraph(`Laporan Analisis Kualitatif — ${projectName}`, true, 32));
   paras.push(
     makeDocxParagraph(
-      `Dibuat oleh AnalyticsHub (nothing. by nad) · ${new Date().toLocaleDateString('id-ID')}`,
+      `Dibuat oleh AnalyticsHub (nothink by nad) · ${new Date().toLocaleDateString('id-ID')}`,
       false,
       18
     )
@@ -1202,8 +1202,8 @@ export function buildLocalResearchReportDraft(
   lines.push(`# ${project.manifest.name}`);
   lines.push(
     isId
-      ? `*Disusun oleh ${project.manifest.author} · ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })} · AnalyticsHub (nothing. by nad)*`
-      : `*Prepared by ${project.manifest.author} · ${new Date().toLocaleDateString('en-US')} · AnalyticsHub (nothing. by nad)*`
+      ? `*Disusun oleh ${project.manifest.author} · ${new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })} · AnalyticsHub (nothink by nad)*`
+      : `*Prepared by ${project.manifest.author} · ${new Date().toLocaleDateString('en-US')} · AnalyticsHub (nothink by nad)*`
   );
   lines.push('');
 

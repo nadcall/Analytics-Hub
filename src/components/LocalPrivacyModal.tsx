@@ -118,6 +118,12 @@ export const LocalPrivacyModal: React.FC<Props> = ({
           </div>
         </div>
 
+        <p className="mt-4 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          {lang === 'id'
+            ? 'Semua data bersifat lokal dan kami tidak menyimpan data Anda. Pastikan pemahaman Anda sebelum memakai fitur AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI saat Anda memicu analisis AI.'
+            : 'All data is local and we do not store your data. Please ensure you understand how AI analysis works — we are not responsible if your data leaks to third-party AI services when you trigger AI features.'}
+        </p>
+
         <button
           type="button"
           onClick={onClose}

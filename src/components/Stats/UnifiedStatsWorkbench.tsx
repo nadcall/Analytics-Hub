@@ -4,10 +4,10 @@ import {
   Check,
   Code2,
   Copy,
+  BookOpen,
   Play,
   PlusCircle,
   Save,
-  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -728,7 +728,7 @@ export const UnifiedStatsWorkbench: React.FC<Props> = ({
               {/* Automatic Academic Interpretation */}
               <div className="rounded-xl border border-teal-200 dark:border-teal-900/60 bg-teal-50/60 dark:bg-teal-950/30 p-4">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F766E] dark:text-teal-300 mb-1">
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <BookOpen className="w-3.5 h-3.5" />
                   <span>{lang === 'id' ? 'Interpretasi Otomatis' : 'Automated Interpretation'}</span>
                 </div>
                 <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
