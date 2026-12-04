@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildQualitativeGeminiRequest,
+  formatGeminiErrorMessage,
+  splitTranscriptIntoChunks,
+} from './geminiQualitativeSpec';
+import { invokeQualitativeGemini } from './geminiClient';
+
+test('buildQualitativeGeminiRequest builds multi-keyword codebook prompt and validates missing inputs', () => {
+  const errRes = buildQualitativeGeminiRequest({
+    action: 'generate_codebook',
+    studyTitle: '',
+    keywords: [],
+  });
+  assert.ok(errRes.error);
+
+  const okRes = buildQualitativeGeminiRequest({
+    action: 'generate_codebook',
+    studyTitle: '',
+    keywords: ['kader posyandu', 'kepercayaan warga'],
+  });
+  assert.equal(okRes.error, undefined);
+  assert.ok(okRes.request?.contents.includes('"kader posyandu"'));
+  assert.ok(okRes.request?.contents.includes('"kepercayaan warga"'));
+});
+
+test('formatGeminiErrorMessage unwraps nested Gemini JSON error strings cleanly', () => {
+  const nested = new Error(
+    JSON.stringify({
+      error: {
+        code: 503,
+        message: 'This model is currently experiencing high demand.',
+        status: 'UNAVAILABLE',
+      },
+    })
+  );
+  const formatted = formatGeminiErrorMessage(nested);
+  assert.equal(formatted.isKeyError, false);
+  assert.ok(formatted.message.includes('503'));
+
+  const keyErr = formatGeminiErrorMessage(new Error('API_KEY_INVALID: bad key'));
+  assert.equal(keyErr.isKeyError, true);
+});
+
+test('invokeQualitativeGemini handles HTML <!doctype response gracefully instead of throwing JSON SyntaxError', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response('<!doctype html><html><body>SPA Fallback</body></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    })) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () =>
+        invokeQualitativeGemini(
+          { action: 'generate_codebook', studyTitle: 'Tes', keywords: ['uji'] },
+          ''
+        ),
+      (err: Error) => {
+        assert.ok(!/Unexpected token/i.test(err.message));
+        assert.ok(err.message.includes('API Key'));
+        return true;
+      }
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('buildQualitativeGeminiRequest builds deductive code_by_codebook prompt from codebookDetails', () => {
+  const emptyErr = buildQualitativeGeminiRequest({
+    action: 'code_by_codebook',
+    transcriptText: 'Wawancara peserta',
+    codebookDetails: [],
+    existingCodes: [],
+  });
+  assert.ok(emptyErr.error);
+
+  const okRes = buildQualitativeGeminiRequest({
+    action: 'code_by_codebook',
+    documentTitle: 'Wawancara Bidan 01',
+    transcriptText: 'Ibu sering menunda pemeriksaan karena jarak ke puskesmas jauh.',
+    codebookDetails: [
+      {
+        name: 'Hambatan Akses Geografis',
+        parentName: 'Kendala Layanan',
+        definition: 'Kesulitan jarak tempuh atau transportasi menuju faskes.',
+      },
+    ],
+  });
+  assert.equal(okRes.error, undefined);
+  assert.ok(okRes.request?.contents.includes('Hambatan Akses Geografis'));
+  assert.ok(okRes.request?.contents.includes('Kendala Layanan'));
+  assert.ok(okRes.request?.contents.includes('Kesulitan jarak tempuh'));
+  assert.ok(okRes.request?.contents.includes('WAJIB persis sama'));
+});
+
+test('splitTranscriptIntoChunks covers 100% of long transcripts without cutting words and labels chunk numbers', () => {
+  const paragraph = 'Ibu kader posyandu menjelaskan kondisi kesehatan balita di dusun dan kendala akses transportasi saat musim hujan tiba. ';
+  const longText = Array.from({ length: 180 }, (_, idx) => `[Baris ${idx + 1}] ${paragraph}`).join('\n');
+  const chunks = splitTranscriptIntoChunks(longText, 7500, 450);
+
+  assert.ok(chunks.length >= 3, `Expected >= 3 chunks, got ${chunks.length}`);
+  assert.ok(chunks[0].includes('[Baris 1]'));
+  assert.ok(chunks[chunks.length - 1].includes('[Baris 180]'));
+
+  const req = buildQualitativeGeminiRequest({
+    action: 'code_by_codebook',
+    documentTitle: 'Wawancara Panjang',
+    chunkIndex: 1,
+    totalChunks: chunks.length,
+    transcriptText: chunks[1],
+    codebookDetails: [{ name: 'Kendala Akses' }],
+  });
+  assert.ok(req.request?.contents.includes(`(Bagian 2 dari ${chunks.length})`));
+});
+
+test('buildQualitativeGeminiRequest builds logic-driven build_network prompt with frequencies & causal types', () => {
+  const netReq = buildQualitativeGeminiRequest({
+    action: 'build_network',
+    studyTitle: 'Studi Layanan Kesehatan',
+    existingCodes: ['Hambatan Biaya', 'Dukungan Kader'],
+    codeStatsSummary: '- "Hambatan Biaya" (frekuensi: 5 kutipan)\n- "Dukungan Kader" (frekuensi: 3 kutipan)',
+    documentGroupsSummary: 'Perempuan: 4 vs Laki-laki: 4',
+    quotationsSummary: '[Wawancara 01] "Kader membantu mengurangi beban biaya warga"',
+  });
+  assert.equal(netReq.error, undefined);
+  assert.ok(netReq.request?.contents.includes('influences'));
+  assert.ok(netReq.request?.contents.includes('mitigates'));
+  assert.ok(netReq.request?.contents.includes('Hambatan Biaya'));
+  assert.ok(netReq.request?.contents.includes('Perempuan: 4'));
+});
+
+

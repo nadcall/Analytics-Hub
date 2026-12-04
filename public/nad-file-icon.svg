@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 112" fill="none">
+  <path d="M12 10C12 5.58172 15.5817 2 20 2H62L84 24V102C84 106.418 80.4183 110 76 110H20C15.5817 110 12 106.418 12 102V10Z" fill="#FBFBF9" stroke="#0F766E" stroke-width="4"/>
+  <path d="M62 2V20C62 22.2091 63.7909 24 66 24H84" fill="#E6F4F1"/>
+  <path d="M62 2L84 24H66C63.7909 24 62 22.2091 62 20V2Z" stroke="#0F766E" stroke-width="3" stroke-linejoin="round"/>
+  <rect x="22" y="34" width="52" height="22" rx="5" fill="#0F766E"/>
+  <text x="48" y="49" text-anchor="middle" fill="#FBFBF9" font-family="ui-monospace, monospace" font-size="13" font-weight="700">.nad</text>
+  <path d="M28 92V76M41 92V66M54 92V72M67 92V63" stroke="#0F766E" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="54" cy="63" r="3.5" fill="#F59E0B"/>
+</svg>

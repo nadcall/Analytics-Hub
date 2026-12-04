@@ -1,0 +1,6 @@
+{
+  "name": "AnalyticsHub",
+  "description": "All-in-one local-first research analysis workspace (nothing. by nad) combining SPSS, Stata, JASP, R, ATLAS.ti, and NVivo workflows in your browser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
