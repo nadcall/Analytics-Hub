@@ -15,6 +15,7 @@ import {
   MessageSquareQuote,
   Layers,
   ArrowUpRight,
+  HelpCircle,
 } from 'lucide-react';
 import {
   Language,
@@ -40,6 +41,7 @@ interface Props {
   onOpenNadFile: () => void;
   onRestoreZip: () => void;
   onOpenPrivacyModal: () => void;
+  onOpenTutorial: () => void;
 }
 
 const modalTransition = { duration: 0.18, ease: [0.16, 1, 0.3, 1] as const };
@@ -58,6 +60,7 @@ export const ProjectHub: React.FC<Props> = ({
   onOpenNadFile,
   onRestoreZip,
   onOpenPrivacyModal,
+  onOpenTutorial,
 }) => {
   const [showNewModal, setShowNewModal] = useState(false);
   const [newProjectType, setNewProjectType] = useState<ProjectType>('quantitative');
@@ -115,6 +118,18 @@ export const ProjectHub: React.FC<Props> = ({
 
           <button
             type="button"
+            data-testid="btn-hub-tutorial"
+            onClick={onOpenTutorial}
+            title={lang === 'id' ? 'Mulai Onboarding Interaktif' : 'Start Interactive Onboarding'}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+            <span className="hidden sm:inline">Onboarding</span>
+          </button>
+
+          <button
+            type="button"
+            data-tour="hub-privacy"
             onClick={onOpenPrivacyModal}
             className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#0F766E] dark:text-teal-400 hover:bg-stone-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
           >
@@ -176,6 +191,7 @@ export const ProjectHub: React.FC<Props> = ({
         <section aria-label="Pilih pendekatan riset" className="grid grid-cols-1 md:grid-cols-3 gap-4 shrink-0">
           <button
             type="button"
+            data-tour="hub-quant"
             onClick={() => openCreateModalWithType('quantitative')}
             className="group text-left p-5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white transition-colors flex flex-col justify-between min-h-[144px]"
           >
@@ -197,6 +213,7 @@ export const ProjectHub: React.FC<Props> = ({
 
           <button
             type="button"
+            data-tour="hub-qual"
             onClick={() => openCreateModalWithType('qualitative')}
             className="group text-left p-5 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 hover:border-[#0F766E] dark:hover:border-teal-500 transition-colors flex flex-col justify-between min-h-[144px]"
           >
@@ -218,6 +235,7 @@ export const ProjectHub: React.FC<Props> = ({
 
           <button
             type="button"
+            data-tour="hub-mixed"
             onClick={() => openCreateModalWithType('mixed')}
             className="group text-left p-5 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 hover:border-[#0F766E] dark:hover:border-teal-500 transition-colors flex flex-col justify-between min-h-[144px]"
           >
@@ -240,7 +258,7 @@ export const ProjectHub: React.FC<Props> = ({
 
         {/* Bottom Row: Recent Projects / Quick Guide + Local Disk Load */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 min-h-0">
-          <section className="lg:col-span-7 flex flex-col min-h-0">
+          <section data-tour="hub-recent" className="lg:col-span-7 flex flex-col min-h-0">
             <div className="flex items-center justify-between mb-2.5">
               <h2 className="font-display text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {recentProjects.length === 0
@@ -343,6 +361,7 @@ export const ProjectHub: React.FC<Props> = ({
 
             <button
               type="button"
+              data-tour="hub-open-nad"
               onClick={onOpenNadFile}
               className="flex-1 text-left px-4 py-3.5 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 hover:border-[#0F766E] dark:hover:border-teal-500 transition-colors flex items-center justify-between gap-3"
             >
@@ -360,6 +379,7 @@ export const ProjectHub: React.FC<Props> = ({
 
             <button
               type="button"
+              data-tour="hub-restore-zip"
               onClick={onRestoreZip}
               className="flex-1 text-left px-4 py-3.5 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 hover:border-[#0F766E] dark:hover:border-teal-500 transition-colors flex items-center gap-3"
             >

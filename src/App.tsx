@@ -54,6 +54,7 @@ import { QualitativeWorkspace } from './components/Qualitative/QualitativeWorksp
 import { ReportWorkspace } from './components/Report/ReportWorkspace';
 import { ModulePlaceholder } from './components/ModulePlaceholder';
 import { LocalPrivacyModal } from './components/LocalPrivacyModal';
+import { OnboardingTour } from './components/OnboardingTour';
 import { NadPasswordModal } from './components/NadPasswordModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -95,6 +96,7 @@ export default function App() {
 
   // Modals & toast
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
   const [showEncryptModal, setShowEncryptModal] = useState(false);
   const [pendingDecrypt, setPendingDecrypt] = useState<{
     bytes: Uint8Array;
@@ -124,6 +126,55 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('analyticshub_lang', lang);
   }, [lang]);
+
+  // Auto-run interactive Spotlight Onboarding once on Dashboard and once on Workspace (never on WelcomeScreen)
+  const hasAutoShownHubRef = useRef(false);
+  const hasAutoShownWsRef = useRef(false);
+  const currentTourScreen: 'hub' | 'workspace' | null =
+    !booting && user ? (activeProject ? 'workspace' : 'hub') : null;
+
+  useEffect(() => {
+    if (!currentTourScreen) return;
+    if (currentTourScreen === 'hub' && !hasAutoShownHubRef.current) {
+      hasAutoShownHubRef.current = true;
+      try {
+        if (localStorage.getItem('analyticshub_hub_tour_done') !== '1') {
+          const timer = window.setTimeout(() => setShowTutorialModal(true), 280);
+          return () => window.clearTimeout(timer);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    } else if (currentTourScreen === 'workspace' && !hasAutoShownWsRef.current) {
+      hasAutoShownWsRef.current = true;
+      try {
+        if (localStorage.getItem('analyticshub_ws_tour_done') !== '1') {
+          const timer = window.setTimeout(() => setShowTutorialModal(true), 320);
+          return () => window.clearTimeout(timer);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [currentTourScreen]);
+
+  const handleCloseTutorial = useCallback(
+    (dontShowAgain?: boolean) => {
+      if (dontShowAgain && currentTourScreen) {
+        try {
+          const key =
+            currentTourScreen === 'hub'
+              ? 'analyticshub_hub_tour_done'
+              : 'analyticshub_ws_tour_done';
+          localStorage.setItem(key, '1');
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      setShowTutorialModal(false);
+    },
+    [currentTourScreen]
+  );
 
   const refreshRecentProjects = useCallback(async () => {
     const list = await listRecentProjects();
@@ -571,6 +622,7 @@ export default function App() {
               onOpenNadFile={handleOpenNadFile}
               onRestoreZip={handleRestoreZip}
               onOpenPrivacyModal={() => setShowPrivacyModal(true)}
+              onOpenTutorial={() => setShowTutorialModal(true)}
             />
           </motion.div>
         ) : (
@@ -600,6 +652,7 @@ export default function App() {
               onToggleLang={() => setLang((l) => (l === 'id' ? 'en' : 'id'))}
               onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
               onOpenPrivacyModal={() => setShowPrivacyModal(true)}
+              onOpenTutorial={() => setShowTutorialModal(true)}
               onSignOut={async () => {
                 await clearActiveSession();
                 setActiveProject(null);
@@ -626,6 +679,7 @@ export default function App() {
                 onSaveNadAs={handleSaveNadAs}
                 onExportZip={handleExportZip}
                 onOpenEncryptModal={() => setShowEncryptModal(true)}
+                onOpenTutorial={() => setShowTutorialModal(true)}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
               />
@@ -719,6 +773,14 @@ export default function App() {
         fileName={activeFileName}
         isEncrypted={Boolean(activePassword) || Boolean(activeProject?.manifest.encrypted)}
         onClose={() => setShowPrivacyModal(false)}
+      />
+
+      <OnboardingTour
+        lang={lang}
+        isOpen={showTutorialModal && Boolean(currentTourScreen)}
+        screen={currentTourScreen ?? 'hub'}
+        activeModule={activeModule}
+        onClose={handleCloseTutorial}
       />
 
       <NadPasswordModal

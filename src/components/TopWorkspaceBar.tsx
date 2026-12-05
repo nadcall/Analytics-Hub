@@ -10,6 +10,7 @@ import {
   Redo2,
   CheckCircle2,
   MoreHorizontal,
+  HelpCircle,
 } from 'lucide-react';
 import { InterfaceStyle, Language, WorkspaceModule } from '../types/project';
 import { t } from '../i18n/translations';
@@ -32,6 +33,7 @@ interface Props {
   onSaveNadAs: () => void;
   onExportZip: () => void;
   onOpenEncryptModal: () => void;
+  onOpenTutorial: () => void;
   onUndo: () => void;
   onRedo: () => void;
 }
@@ -54,6 +56,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
   onSaveNadAs,
   onExportZip,
   onOpenEncryptModal,
+  onOpenTutorial,
   onUndo,
   onRedo,
 }) => {
@@ -123,6 +126,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
       {showStyleSwitcher ? (
         <div
           role="group"
+          data-tour="ws-style-switcher"
           aria-label={lang === 'id' ? 'Gaya antarmuka' : 'Interface style'}
           className="hidden md:flex items-center gap-0.5 p-1 rounded-lg bg-stone-100 dark:bg-slate-800 border border-stone-200 dark:border-slate-700"
         >
@@ -189,6 +193,18 @@ export const TopWorkspaceBar: React.FC<Props> = ({
 
         <button
           type="button"
+          data-testid="btn-open-tutorial"
+          onClick={onOpenTutorial}
+          title={lang === 'id' ? 'Mulai Onboarding Interaktif' : 'Start Interactive Onboarding'}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+        >
+          <HelpCircle className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+          <span className="hidden sm:inline">Onboarding</span>
+        </button>
+
+        <button
+          type="button"
+          data-tour="ws-save-nad"
           onClick={onSaveNad}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap shrink-0"
         >
@@ -197,7 +213,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
         </button>
 
         {/* Compact Overflow Menu for Save As / Encrypt / ZIP Backup */}
-        <div className="relative">
+        <div className="relative" data-tour="ws-more-menu">
           <button
             type="button"
             onClick={() => setMoreOpen((v) => !v)}
