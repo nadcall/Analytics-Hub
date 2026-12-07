@@ -632,7 +632,7 @@ export default function App() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="h-screen w-screen overflow-hidden flex bg-[#FBFBF9] dark:bg-[#0F172A] text-slate-900 dark:text-slate-100"
+            className="h-screen w-screen overflow-hidden flex bg-[#FBFBF9] dark:bg-[#0F172A] text-slate-900 dark:text-slate-100 print:h-auto print:w-full print:overflow-visible print:block print:bg-white print:text-slate-900"
           >
             <Sidebar
               lang={lang}
@@ -660,7 +660,7 @@ export default function App() {
               }}
             />
 
-            <div className="flex-1 flex flex-col min-w-0 min-h-0">
+            <div className="flex-1 flex flex-col min-w-0 min-h-0 print:block print:h-auto print:overflow-visible">
               <TopWorkspaceBar
                 lang={lang}
                 projectName={activeProject.manifest.name}
@@ -691,7 +691,7 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
                   transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-                  className="flex-1 flex flex-col min-h-0 min-w-0"
+                  className="flex-1 flex flex-col min-h-0 min-w-0 print:block print:h-auto print:overflow-visible"
                 >
                   {activeModule === 'data' || activeModule === 'console' ? (
                     <DataEditorWorkspace

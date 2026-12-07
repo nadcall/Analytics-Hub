@@ -27,7 +27,7 @@ export function supportsFileSystemAccess(): boolean {
 }
 
 export function triggerBlobDownload(bytes: Uint8Array | string, fileName: string, mimeType: string): void {
-  const blobPart: BlobPart = typeof bytes === 'string' ? bytes : (bytes.buffer as ArrayBuffer);
+  const blobPart: BlobPart = typeof bytes === 'string' ? bytes : bytes.slice().buffer;
   const blob = new Blob([blobPart], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

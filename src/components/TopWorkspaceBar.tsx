@@ -88,7 +88,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
           : 'nothing. by nad';
 
   return (
-    <header className="relative z-30 bg-white dark:bg-slate-900 border-b border-stone-200 dark:border-slate-800 px-3 sm:px-5 h-14 shrink-0 flex items-center justify-between gap-3">
+    <header className="relative z-30 bg-white dark:bg-slate-900 border-b border-stone-200 dark:border-slate-800 px-3 sm:px-5 h-14 shrink-0 flex items-center justify-between gap-3 print:hidden">
       {/* Left: Hamburger + Project Title + Concise Local Save Status */}
       <div className="flex items-center gap-2.5 min-w-0">
         <button

@@ -96,3 +96,82 @@
   color: transparent;
 }
 
+@page {
+  size: A4 portrait;
+  margin: 16mm 16mm 18mm 16mm;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: 100% !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .report-print-paper,
+  .report-print-paper * {
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .report-print-paper {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 11pt !important;
+    line-height: 1.6 !important;
+  }
+
+  .report-print-paper h1,
+  .report-print-paper h2,
+  .report-print-paper h3,
+  .report-print-paper h4 {
+    color: #0f172a !important;
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  .report-print-paper p,
+  .report-print-paper li,
+  .report-print-paper td,
+  .report-print-paper th {
+    color: #1e293b !important;
+  }
+
+  .report-print-paper table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    break-inside: auto !important;
+  }
+
+  .report-print-paper thead {
+    display: table-header-group !important;
+  }
+
+  .report-print-paper tr,
+  .report-print-paper blockquote,
+  .report-print-paper .report-visual-card {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    background-color: #ffffff !important;
+  }
+
+  .report-print-paper .report-visual-card {
+    border-color: #cbd5e1 !important;
+  }
+
+  .report-print-paper svg {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+}
+

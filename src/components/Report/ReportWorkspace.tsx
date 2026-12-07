@@ -45,6 +45,7 @@ import {
   computeWordStats,
   exportResearchReportToDocxBytes,
   inferLocalCodeRelations,
+  type DocxEmbeddedImage,
 } from '../../utils/qualitativeUtils';
 import { triggerBlobDownload } from '../../utils/fileSystem';
 import {
@@ -80,6 +81,185 @@ const REPORT_CODE_PALETTE = [
   '#DB2777',
   '#0284C7',
 ];
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/png', 1)
+  );
+  if (blob) {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  const dataUrl = canvas.toDataURL('image/png');
+  const b64 = dataUrl.split(',')[1] ?? '';
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function renderHorizontalBarChartPng(
+  title: string,
+  subtitle: string,
+  items: Array<{ label: string; value: number; valueLabel: string; color: string }>
+): Promise<{ pngBytes: Uint8Array; widthPx: number; heightPx: number } | null> {
+  if (typeof document === 'undefined' || items.length === 0) return null;
+  const logicalW = 760;
+  const rowH = 34;
+  const topPad = 82;
+  const bottomPad = 24;
+  const logicalH = topPad + items.length * rowH + bottomPad;
+  const scale = 2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = logicalW * scale;
+  canvas.height = logicalH * scale;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.scale(scale, scale);
+
+  // White academic card background
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, logicalW, logicalH);
+
+  drawRoundedRectPath(ctx, 1, 1, logicalW - 2, logicalH - 2, 12);
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Header accent strip
+  ctx.fillStyle = '#0F766E';
+  ctx.fillRect(20, 20, 4, 34);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 17px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText(title, 34, 36);
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '500 12px "DM Sans", Arial, sans-serif';
+  ctx.fillText(subtitle, 34, 54);
+
+  const maxVal = Math.max(1, ...items.map((it) => it.value));
+  const labelX = 24;
+  const barX = 232;
+  const barMaxW = 398;
+  const valueX = 644;
+
+  items.forEach((item, idx) => {
+    const cy = topPad + idx * rowH;
+    const rawLabel = item.label.trim();
+    const labelText = rawLabel.length > 26 ? `${rawLabel.slice(0, 25)}…` : rawLabel;
+
+    ctx.fillStyle = '#1E293B';
+    ctx.font = '600 12.5px "DM Sans", Arial, sans-serif';
+    ctx.fillText(`${idx + 1}. ${labelText}`, labelX, cy + 16);
+
+    // Track
+    drawRoundedRectPath(ctx, barX, cy + 5, barMaxW, 14, 7);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.fill();
+
+    // Active bar
+    const w = item.value > 0 ? Math.max(10, Math.round((item.value / maxVal) * barMaxW)) : 0;
+    if (w > 0) {
+      drawRoundedRectPath(ctx, barX, cy + 5, w, 14, 7);
+      ctx.fillStyle = item.color;
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '700 12px "DM Sans", Arial, sans-serif';
+    ctx.fillText(item.valueLabel, valueX, cy + 16);
+  });
+
+  const pngBytes = await canvasToPngBytes(canvas);
+  return { pngBytes, widthPx: logicalW, heightPx: logicalH };
+}
+
+async function renderSvgElementToPng(
+  svgEl: SVGSVGElement
+): Promise<{ pngBytes: Uint8Array; widthPx: number; heightPx: number } | null> {
+  if (typeof document === 'undefined' || typeof XMLSerializer === 'undefined') return null;
+  try {
+    const vbAttr = svgEl.getAttribute('viewBox') ?? '';
+    const parts = vbAttr
+      .trim()
+      .split(/[\s,]+/)
+      .map((n) => Number(n));
+    const vbX = parts.length === 4 && Number.isFinite(parts[0]) ? parts[0] : 0;
+    const vbY = parts.length === 4 && Number.isFinite(parts[1]) ? parts[1] : 0;
+    const vbW = parts.length === 4 && parts[2] > 0 ? parts[2] : 980;
+    const vbH = parts.length === 4 && parts[3] > 0 ? parts[3] : 520;
+
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(Math.round(vbW)));
+    clone.setAttribute('height', String(Math.round(vbH)));
+
+    const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bgRect.setAttribute('x', String(vbX));
+    bgRect.setAttribute('y', String(vbY));
+    bgRect.setAttribute('width', String(vbW));
+    bgRect.setAttribute('height', String(vbH));
+    bgRect.setAttribute('fill', '#FFFFFF');
+    clone.insertBefore(bgRect, clone.firstChild);
+
+    const svgStr = new XMLSerializer().serializeToString(clone);
+    const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('SVG rasterization failed'));
+        image.src = url;
+      });
+
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vbW * scale);
+      canvas.height = Math.round(vbH * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const pngBytes = await canvasToPngBytes(canvas);
+      return { pngBytes, widthPx: Math.round(vbW), heightPx: Math.round(vbH) };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return null;
+  }
+}
 
 function normalizeReportAiRelType(raw: string | undefined): QualRelationType {
   const norm = (raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -411,6 +591,7 @@ export const ReportWorkspace: React.FC<Props> = ({
   const [viewMode, setViewMode] = useState<ReportViewMode>('split');
   const [showVisualAppendix, setShowVisualAppendix] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [docxExporting, setDocxExporting] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiProgressPct, setAiProgressPct] = useState(0);
   const [aiProgressStage, setAiProgressStage] = useState<string | null>(null);
@@ -1118,18 +1299,108 @@ export const ReportWorkspace: React.FC<Props> = ({
   };
 
   const handleDownloadDocx = async () => {
-    const completeMarkdown = appendMissingEmpiricalSections(draftText, project, lang);
-    const bytes = await exportResearchReportToDocxBytes(project.manifest.name, completeMarkdown);
-    const slug = project.manifest.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'laporan';
-    triggerBlobDownload(
-      bytes,
-      `${slug}_naskah_penelitian.docx`,
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    );
+    if (docxExporting) return;
+    setDocxExporting(true);
+    try {
+      const completeMarkdown = appendMissingEmpiricalSections(draftText, project, lang);
+      const degreeLabel =
+        degreeLevel === 'skripsi'
+          ? 'Skripsi (S1)'
+          : degreeLevel === 'tesis'
+            ? 'Tesis (S2)'
+            : 'Disertasi (S3)';
+      const subtitle = studyProgram.trim()
+        ? `${degreeLabel} · Program Studi ${studyProgram.trim()}`
+        : degreeLabel;
+      const metadataLine = `${project.qualitative.documents.length} dokumen · ${project.qualitative.codes.length} code · ${project.qualitative.quotations.length} kutipan · ${project.qualitative.relations.length} relasi network · ${new Date().toLocaleDateString('id-ID')} · nothing. by nad`;
+
+      const embeddedImages: DocxEmbeddedImage[] = [];
+
+      if (visualData.wordStats.items.length > 0) {
+        const wordChartPng = await renderHorizontalBarChartPng(
+          lang === 'id' ? 'Grafik Word Count (Top 10 Kata Dominan)' : 'Top 10 Word Count Chart',
+          `${visualData.wordStats.totalTokens} total kata · ${visualData.wordStats.uniqueTokens} kata unik`,
+          visualData.wordStats.items.map((w, idx) => ({
+            label: w.word,
+            value: w.count,
+            valueLabel: `${w.count} (${w.percentage.toFixed(1)}%)`,
+            color: idx < 3 ? '#0F766E' : '#F59E0B',
+          }))
+        );
+        if (wordChartPng) {
+          embeddedImages.push({
+            id: 'word_count_chart',
+            title: lang === 'id' ? 'Gambar 1. Grafik Word Count (Top 10)' : 'Figure 1. Word Count Chart',
+            pngBytes: wordChartPng.pngBytes,
+            widthPx: wordChartPng.widthPx,
+            heightPx: wordChartPng.heightPx,
+            caption: `Total kata dianalisis: ${visualData.wordStats.totalTokens} kata (${visualData.wordStats.uniqueTokens} kosakata unik).`,
+          });
+        }
+      }
+
+      if (visualData.codeFreqs.length > 0) {
+        const codeChartPng = await renderHorizontalBarChartPng(
+          lang === 'id' ? 'Grafik Frekuensi Codebook' : 'Codebook Frequency Chart',
+          `${project.qualitative.codes.length} kode aktif · ${project.qualitative.quotations.length} kutipan terverifikasi`,
+          visualData.codeFreqs.slice(0, 10).map(({ code, count }) => ({
+            label: code.name,
+            value: count,
+            valueLabel: `${count} kutipan`,
+            color: code.color || '#0F766E',
+          }))
+        );
+        if (codeChartPng) {
+          embeddedImages.push({
+            id: 'code_freq_chart',
+            title:
+              lang === 'id'
+                ? `Gambar ${embeddedImages.length + 1}. Grafik Frekuensi Codebook`
+                : `Figure ${embeddedImages.length + 1}. Codebook Frequency Chart`,
+            pngBytes: codeChartPng.pngBytes,
+            widthPx: codeChartPng.widthPx,
+            heightPx: codeChartPng.heightPx,
+            caption: `Distribusi kemunculan kode tematik pada korpus penelitian (${project.qualitative.quotations.length} segmen kutipan).`,
+          });
+        }
+      }
+
+      const networkSvg = document.getElementById('report-network-svg');
+      if (networkSvg instanceof SVGSVGElement) {
+        const networkPng = await renderSvgElementToPng(networkSvg);
+        if (networkPng) {
+          embeddedImages.push({
+            id: 'conceptual_network',
+            title:
+              lang === 'id'
+                ? `Gambar ${embeddedImages.length + 1}. Peta Visual & Logika Hubungan Antar-Kode`
+                : `Figure ${embeddedImages.length + 1}. Conceptual Network Diagram`,
+            pngBytes: networkPng.pngBytes,
+            widthPx: networkPng.widthPx,
+            heightPx: networkPng.heightPx,
+            caption: `Jaringan konseptual (${visualData.displayNetworkCodes.length} node, ${project.qualitative.relations.length} relasi logis).`,
+          });
+        }
+      }
+
+      const bytes = await exportResearchReportToDocxBytes(project.manifest.name, completeMarkdown, {
+        subtitle,
+        metadataLine,
+        embeddedImages,
+      });
+      const slug = project.manifest.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'laporan';
+      triggerBlobDownload(
+        bytes,
+        `${slug}_naskah_penelitian.docx`,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      );
+    } finally {
+      setDocxExporting(false);
+    }
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#FBFBF9] dark:bg-[#0F172A]">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#FBFBF9] dark:bg-[#0F172A] print:block print:h-auto print:min-h-0 print:max-h-none print:overflow-visible print:bg-white">
       {/* Top Report Toolbar */}
       <div className="bg-white dark:bg-slate-900 border-b border-stone-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-2.5">
@@ -1277,11 +1548,12 @@ export const ReportWorkspace: React.FC<Props> = ({
 
           <button
             type="button"
+            disabled={docxExporting}
             onClick={handleDownloadDocx}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>DOCX</span>
+            <span>{docxExporting ? 'Menyiapkan...' : 'DOCX'}</span>
           </button>
 
           <button
@@ -1511,7 +1783,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       )}
 
       {/* Split Editor & Academic Preview */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex overflow-hidden print:block print:h-auto print:min-h-0 print:max-h-none print:overflow-visible">
         {(viewMode === 'split' || viewMode === 'edit') && (
           <div
             className={`${
@@ -1530,17 +1802,39 @@ export const ReportWorkspace: React.FC<Props> = ({
           </div>
         )}
 
-        {(viewMode === 'split' || viewMode === 'preview') && (
-          <div
-            className={`${
-              viewMode === 'split' ? 'w-1/2' : 'w-full'
-            } flex-1 min-h-0 overflow-y-auto p-6 sm:p-8 print:w-full print:p-0`}
+        <div
+          className={`${
+            viewMode === 'edit' ? 'hidden print:block' : viewMode === 'split' ? 'w-1/2' : 'w-full'
+          } flex-1 min-h-0 overflow-y-auto p-6 sm:p-8 print:block print:w-full print:h-auto print:min-h-0 print:max-h-none print:p-0 print:overflow-visible`}
+        >
+          <article
+            data-testid="report-academic-preview"
+            className="report-print-paper max-w-3xl mx-auto rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-8 sm:p-10 shadow-xs print:max-w-none print:w-full print:p-0 print:shadow-none print:border-0 print:rounded-none print:bg-white"
           >
-            <article
-              data-testid="report-academic-preview"
-              className="max-w-3xl mx-auto rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-8 sm:p-10 shadow-xs print:shadow-none print:border-0"
-            >
-              {renderedNodes}
+            {/* Print-only Formal Academic Header */}
+            <header className="hidden print:block mb-6 pb-4 border-b-2 border-slate-900">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-widest text-teal-800 mb-1.5">
+                <span>
+                  {degreeLevel === 'skripsi'
+                    ? 'Skripsi (S1)'
+                    : degreeLevel === 'tesis'
+                      ? 'Tesis (S2)'
+                      : 'Disertasi (S3)'}
+                  {studyProgram.trim() ? ` · Program Studi ${studyProgram.trim()}` : ''}
+                </span>
+                <span>nothing. by nad</span>
+              </div>
+              <h1 className="font-display text-xl font-bold text-slate-900 leading-snug">
+                {project.manifest.name}
+              </h1>
+              <p className="text-[11px] text-slate-600 mt-1 tabular-nums">
+                {project.qualitative.documents.length} dokumen · {project.qualitative.codes.length} code ·{' '}
+                {project.qualitative.quotations.length} kutipan · {project.qualitative.relations.length} relasi network ·{' '}
+                {new Date().toLocaleDateString('id-ID')}
+              </p>
+            </header>
+
+            {renderedNodes}
 
               {showVisualAppendix && visualData.hasVisual && (
                 <section
@@ -1566,7 +1860,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.28 }}
                         data-testid="report-wordcount-chart"
-                        className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4"
+                        className="report-visual-card rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4"
                       >
                         <div className="flex items-center justify-between gap-2 mb-3">
                           <div className="flex items-center gap-1.5">
@@ -1617,7 +1911,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.28, delay: 0.05 }}
                         data-testid="report-code-freq-chart"
-                        className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4 flex flex-col justify-between gap-3"
+                        className="report-visual-card rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4 flex flex-col justify-between gap-3"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-3">
@@ -1700,7 +1994,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                   {visualData.groupMatrix.groups.length > 0 && visualData.groupMatrix.rows.length > 0 && (
                     <div
                       data-testid="report-group-matrix-heatmap"
-                      className="rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
+                      className="report-visual-card rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
                     >
                       <div className="flex items-center gap-1.5 mb-3">
                         <Table2 className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
@@ -1772,7 +2066,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                   {visualData.docMatrix.documents.length > 0 && visualData.docMatrix.rows.length > 0 && (
                     <div
                       data-testid="report-doc-matrix-heatmap"
-                      className="rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
+                      className="report-visual-card rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
                     >
                       <div className="flex items-center gap-1.5 mb-3">
                         <Table2 className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
@@ -1840,7 +2134,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                   {visualData.coOccurrence.codes.length >= 2 && (
                     <div
                       data-testid="report-cooccurrence-heatmap"
-                      className="rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
+                      className="report-visual-card rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
                     >
                       <div className="flex items-center gap-1.5 mb-3">
                         <Table2 className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
@@ -1913,7 +2207,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                   {project.qualitative.relations.length > 0 && project.qualitative.codes.length > 0 && (
                     <div
                       data-testid="report-network-snapshot"
-                      className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4 space-y-4"
+                      className="report-visual-card rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4 space-y-4"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
@@ -1924,7 +2218,7 @@ export const ReportWorkspace: React.FC<Props> = ({
                               : 'Conceptual Network Map & Relations'}
                           </h3>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] print:hidden">
                           {visualData.isolatedCodesCount > 0 && (
                             <button
                               type="button"
@@ -1951,6 +2245,7 @@ export const ReportWorkspace: React.FC<Props> = ({
 
                       <div className="w-full rounded-lg border border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden p-3">
                         <svg
+                          id="report-network-svg"
                           viewBox={visualData.networkViewBox}
                           preserveAspectRatio="xMidYMid meet"
                           style={{
@@ -2127,9 +2422,8 @@ export const ReportWorkspace: React.FC<Props> = ({
                   )}
                 </section>
               )}
-            </article>
-          </div>
-        )}
+          </article>
+        </div>
       </div>
     </div>
   );

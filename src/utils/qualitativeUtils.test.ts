@@ -339,11 +339,54 @@ test('buildLocalResearchReportDraft and exportResearchReportToDocxBytes include 
   assert.ok(draft.includes('Model Konseptual & Logika Hubungan Antar-Tema'));
   assert.ok(draft.includes('Kendala biaya tetap muncul meskipun layanan petugas ramah.'));
 
-  const docxBytes = await exportResearchReportToDocxBytes('Studi Akses', draft);
+  const docxBytes = await exportResearchReportToDocxBytes('Studi Akses', draft, {
+    subtitle: 'Tesis (S2) · Program Studi Kesehatan Masyarakat',
+    metadataLine: '3 dokumen · 2 kode · nothing. by nad',
+  });
   const zip = await JSZip.loadAsync(docxBytes);
+  assert.equal(zip.file('title.txt'), null, 'must not contain non-standard title.txt');
+  assert.ok(zip.file('word/styles.xml'), 'word/styles.xml must exist');
+  assert.ok(zip.file('docProps/core.xml'), 'docProps/core.xml must exist');
+  assert.ok(zip.file('word/_rels/document.xml.rels'), 'word/_rels/document.xml.rels must exist');
+
   const xml = await zip.file('word/document.xml')?.async('string');
   assert.ok(xml && xml.includes('Studi Akses Puskesmas Pedesaan'));
+  assert.ok(xml && xml.includes('Tesis (S2)'));
   assert.ok(xml && xml.includes('<w:tbl>'));
+  assert.ok(xml && xml.includes('<w:tblGrid>'));
+  assert.ok(xml && xml.includes('<w:tblHeader/>'));
+
+  // Inline bold & italic formatting + PNG visual embedding test
+  const fakePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+  const richDocxBytes = await exportResearchReportToDocxBytes(
+    'Laporan Rich',
+    '## Ringkasan\n\nTemuan **penting sekali** dan *catatan khusus* serta `kode_tema` [Sumber](https://example.org).\n\n> Kutipan utama *penelitian*.',
+    {
+      embeddedImages: [
+        {
+          id: 'word_count_chart',
+          title: 'Gambar 1. Grafik Word Count',
+          pngBytes: fakePng,
+          widthPx: 760,
+          heightPx: 420,
+          caption: 'Keterangan gambar uji.',
+        },
+      ],
+    }
+  );
+  const richZip = await JSZip.loadAsync(richDocxBytes);
+  const richDocXml = await richZip.file('word/document.xml')?.async('string');
+  const richRelsXml = await richZip.file('word/_rels/document.xml.rels')?.async('string');
+  const richContentTypes = await richZip.file('[Content_Types].xml')?.async('string');
+
+  assert.ok(richZip.file('word/media/chart_1.png'), 'embedded PNG media file must exist');
+  assert.ok(richContentTypes && richContentTypes.includes('Extension="png"'));
+  assert.ok(richRelsXml && richRelsXml.includes('media/chart_1.png'));
+  assert.ok(richDocXml && richDocXml.includes('<w:drawing>'));
+  assert.ok(richDocXml && richDocXml.includes('<w:b/>'));
+  assert.ok(richDocXml && richDocXml.includes('<w:i/>'));
+  assert.ok(richDocXml && !richDocXml.includes('**penting sekali**'));
+  assert.ok(richDocXml && richDocXml.includes('Sumber (https://example.org)'));
 });
 
 test('packWordCloudLayout packs words inside rectangular box with zero overlaps', () => {

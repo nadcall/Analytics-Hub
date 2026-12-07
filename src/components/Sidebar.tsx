@@ -297,9 +297,9 @@ export const Sidebar: React.FC<Props> = ({
 
   return (
     <>
-      <div className="hidden lg:block h-full shrink-0">{content}</div>
+      <div className="hidden lg:block h-full shrink-0 print:hidden">{content}</div>
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
+        <div className="fixed inset-0 z-40 lg:hidden flex print:hidden">
           <div className="fixed inset-0 bg-slate-950/50" onClick={onCloseMobile} />
           <div className="relative z-10 h-full">{content}</div>
         </div>

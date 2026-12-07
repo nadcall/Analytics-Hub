@@ -779,87 +779,250 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function makeDocxParagraph(text: string, bold = false, sizeHalfPt = 22): string {
-  return `<w:p><w:r><w:rPr>${bold ? '<w:b/>' : ''}<w:sz w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${escapeXml(
-    text
-  )}</w:t></w:r></w:p>`;
+export interface DocxEmbeddedImage {
+  id: string;
+  title: string;
+  pngBytes: Uint8Array;
+  widthPx: number;
+  heightPx: number;
+  caption?: string;
 }
 
-export async function exportQualitativeToDocxBytes(
-  projectName: string,
-  qual: QualitativeWorkspaceData
-): Promise<Uint8Array> {
-  const paras: string[] = [];
-  paras.push(makeDocxParagraph(`Laporan Analisis Kualitatif — ${projectName}`, true, 32));
-  paras.push(
-    makeDocxParagraph(
-      `Dibuat oleh AnalyticsHub (nothing. by nad) · ${new Date().toLocaleDateString('id-ID')}`,
-      false,
-      18
-    )
-  );
-  paras.push(makeDocxParagraph(''));
+export interface DocxExportOptions {
+  subtitle?: string;
+  metadataLine?: string;
+  embeddedImages?: DocxEmbeddedImage[];
+}
 
-  paras.push(makeDocxParagraph('1. Daftar Codebook', true, 26));
-  if (qual.codes.length === 0) {
-    paras.push(makeDocxParagraph('Belum ada code yang dibuat.'));
-  } else {
-    for (const c of qual.codes) {
-      const parentName = qual.codes.find((p) => p.id === c.parentId)?.name;
-      const freq = qual.quotations.filter((q) => q.codeIds.includes(c.id)).length;
-      paras.push(
-        makeDocxParagraph(
-          `• ${parentName ? `${parentName} › ` : ''}${c.name} (${freq} kutipan)${c.definition ? ` — ${c.definition}` : ''}`,
-          false,
-          21
-        )
+function cleanMarkdownLinkSyntax(text: string): string {
+  return text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)');
+}
+
+function makeRichDocxRuns(
+  rawText: string,
+  sizeHalfPt = 24,
+  opts?: { forceBold?: boolean; forceItalic?: boolean; colorHex?: string }
+): string {
+  const normalized = cleanMarkdownLinkSyntax(rawText);
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g;
+  const runs: string[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  const emitRun = (
+    text: string,
+    bold: boolean,
+    italic: boolean,
+    isCode = false
+  ) => {
+    if (!text) return;
+    const fontTag = isCode
+      ? `<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>`
+      : `<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>`;
+    const colorTag = opts?.colorHex
+      ? `<w:color w:val="${opts.colorHex}"/>`
+      : isCode
+        ? `<w:color w:val="0F766E"/>`
+        : '';
+    runs.push(
+      `<w:r><w:rPr>${fontTag}${bold ? '<w:b/>' : ''}${italic ? '<w:i/>' : ''}${colorTag}<w:sz w:val="${sizeHalfPt}"/><w:szCs w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve">${escapeXml(
+        text
+      )}</w:t></w:r>`
+    );
+  };
+
+  while ((match = tokenRegex.exec(normalized)) !== null) {
+    if (match.index > cursor) {
+      emitRun(
+        normalized.slice(cursor, match.index),
+        Boolean(opts?.forceBold),
+        Boolean(opts?.forceItalic)
       );
     }
-  }
-  paras.push(makeDocxParagraph(''));
-
-  paras.push(makeDocxParagraph('2. Kutipan Terkode (Quotations)', true, 26));
-  if (qual.quotations.length === 0) {
-    paras.push(makeDocxParagraph('Belum ada kutipan terkode.'));
-  } else {
-    for (const q of qual.quotations) {
-      const docTitle = qual.documents.find((d) => d.id === q.documentId)?.title ?? 'Dokumen';
-      const codeNames = q.codeIds
-        .map((id) => qual.codes.find((c) => c.id === id)?.name ?? id)
-        .join(', ');
-      const pageNote = q.pageNumber ? ` (Hal. ${q.pageNumber})` : '';
-      paras.push(makeDocxParagraph(`[${docTitle}${pageNote}] Kode: ${codeNames}`, true, 20));
-      paras.push(makeDocxParagraph(`"${q.exactText}"`, false, 20));
-      if (q.comment) paras.push(makeDocxParagraph(`Catatan: ${q.comment}`, false, 18));
-      paras.push(makeDocxParagraph(''));
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      emitRun(token.slice(2, -2), true, Boolean(opts?.forceItalic));
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      emitRun(token.slice(1, -1), Boolean(opts?.forceBold), true);
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      emitRun(token.slice(1, -1), Boolean(opts?.forceBold), Boolean(opts?.forceItalic), true);
     }
+    cursor = match.index + token.length;
   }
 
-  paras.push(makeDocxParagraph('3. Memo Analitik', true, 26));
-  for (const m of qual.memos) {
-    paras.push(makeDocxParagraph(m.title, true, 22));
-    for (const line of m.content.split('\n')) {
-      paras.push(makeDocxParagraph(line, false, 20));
-    }
-    paras.push(makeDocxParagraph(''));
+  if (cursor < normalized.length) {
+    emitRun(
+      normalized.slice(cursor),
+      Boolean(opts?.forceBold),
+      Boolean(opts?.forceItalic)
+    );
   }
 
+  if (runs.length === 0) {
+    return `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="${sizeHalfPt}"/></w:rPr><w:t xml:space="preserve"></w:t></w:r>`;
+  }
+  return runs.join('');
+}
+
+function makeDocxParagraph(
+  text: string,
+  bold = false,
+  sizeHalfPt = 24,
+  extra?: {
+    styleId?: string;
+    italic?: boolean;
+    colorHex?: string;
+    align?: 'left' | 'center' | 'right' | 'both';
+    spacingBefore?: number;
+    spacingAfter?: number;
+    lineSpacing?: number;
+    indentLeft?: number;
+    hanging?: number;
+    keepNext?: boolean;
+    blockquote?: boolean;
+    divider?: boolean;
+  }
+): string {
+  const pPrParts: string[] = [];
+  if (extra?.styleId) pPrParts.push(`<w:pStyle w:val="${extra.styleId}"/>`);
+  if (extra?.keepNext) pPrParts.push('<w:keepNext/>');
+  if (extra?.blockquote) {
+    pPrParts.push(
+      '<w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="0F766E"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/>'
+    );
+  } else if (extra?.divider) {
+    pPrParts.push(
+      '<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="CBD5E1"/></w:pBdr>'
+    );
+  }
+  const spBefore = extra?.spacingBefore ?? 0;
+  const spAfter = extra?.spacingAfter ?? (text ? 120 : 60);
+  const spLine = extra?.lineSpacing ?? 320;
+  pPrParts.push(
+    `<w:spacing w:before="${spBefore}" w:after="${spAfter}" w:line="${spLine}" w:lineRule="auto"/>`
+  );
+  if (extra?.indentLeft || extra?.hanging) {
+    pPrParts.push(
+      `<w:ind w:left="${extra.indentLeft ?? 0}"${extra.hanging ? ` w:hanging="${extra.hanging}"` : ''}/>`
+    );
+  }
+  if (extra?.align) {
+    pPrParts.push(`<w:jc w:val="${extra.align}"/>`);
+  }
+  const pPr = `<w:pPr>${pPrParts.join('')}</w:pPr>`;
+  if (!text) {
+    return `<w:p>${pPr}</w:p>`;
+  }
+  return `<w:p>${pPr}${makeRichDocxRuns(text, sizeHalfPt, {
+    forceBold: bold,
+    forceItalic: extra?.italic,
+    colorHex: extra?.colorHex,
+  })}</w:p>`;
+}
+
+function buildDocxStylesXml(): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>
+        <w:sz w:val="24"/>
+        <w:szCs w:val="24"/>
+        <w:color w:val="0F172A"/>
+      </w:rPr>
+    </w:rPrDefault>
+    <w:pPrDefault>
+      <w:pPr>
+        <w:spacing w:after="120" w:line="320" w:lineRule="auto"/>
+      </w:pPr>
+    </w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+    <w:qFormat/>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Title">
+    <w:name w:val="Title"/>
+    <w:basedOn w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="100"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/><w:color w:val="0F172A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr><w:keepNext/><w:spacing w:before="280" w:after="120"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="30"/><w:szCs w:val="30"/><w:color w:val="0F172A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr><w:keepNext/><w:spacing w:before="240" w:after="100"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/><w:color w:val="0F766E"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3">
+    <w:name w:val="heading 3"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr><w:keepNext/><w:spacing w:before="200" w:after="80"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/><w:color w:val="0F172A"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading4">
+    <w:name w:val="heading 4"/>
+    <w:basedOn w:val="Normal"/>
+    <w:next w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr><w:keepNext/><w:spacing w:before="160" w:after="60"/></w:pPr>
+    <w:rPr><w:b/><w:sz w:val="22"/><w:szCs w:val="22"/><w:color w:val="334155"/></w:rPr>
+  </w:style>
+</w:styles>`;
+}
+
+function buildDocxPackageBytes(
+  title: string,
+  bodyXml: string,
+  embeddedImages: DocxEmbeddedImage[] = []
+): Promise<Uint8Array> {
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
   <w:body>
-    ${paras.join('\n    ')}
-    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
+    ${bodyXml}
+    <w:sectPr>
+      <w:pgSz w:w="11906" w:h="16838"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>
+    </w:sectPr>
   </w:body>
 </w:document>`;
 
+  const docRels: string[] = [
+    `<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`,
+  ];
+
   const zip = new JSZip();
+  embeddedImages.forEach((img, idx) => {
+    const fileName = `media/chart_${idx + 1}.png`;
+    docRels.push(
+      `<Relationship Id="rIdImg${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${fileName}"/>`
+    );
+    zip.folder('word')?.file(fileName, img.pngBytes);
+  });
+
   zip.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
 </Types>`
   );
   zip.folder('_rels')?.file(
@@ -867,11 +1030,136 @@ export async function exportQualitativeToDocxBytes(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
 </Relationships>`
   );
-  zip.folder('word')?.file('document.xml', documentXml);
+  zip.folder('docProps')?.file(
+    'core.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <dc:title>${escapeXml(title)}</dc:title>
+  <dc:creator>AnalyticsHub — nothing. by nad</dc:creator>
+</cp:coreProperties>`
+  );
+  const wordFolder = zip.folder('word');
+  wordFolder?.file('styles.xml', buildDocxStylesXml());
+  wordFolder?.file('document.xml', documentXml);
+  wordFolder?.folder('_rels')?.file(
+    'document.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${docRels.join('\n  ')}
+</Relationships>`
+  );
 
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+export async function exportQualitativeToDocxBytes(
+  projectName: string,
+  qual: QualitativeWorkspaceData
+): Promise<Uint8Array> {
+  const paras: string[] = [];
+  paras.push(
+    makeDocxParagraph(`Laporan Analisis Kualitatif — ${projectName}`, true, 32, {
+      styleId: 'Title',
+      align: 'center',
+      spacingAfter: 80,
+    })
+  );
+  paras.push(
+    makeDocxParagraph(
+      `Disusun oleh AnalyticsHub (nothing. by nad) · ${new Date().toLocaleDateString('id-ID')}`,
+      false,
+      20,
+      { align: 'center', colorHex: '475569', spacingAfter: 200 }
+    )
+  );
+
+  paras.push(
+    makeDocxParagraph('1. Daftar Codebook & Frekuensi', true, 26, {
+      styleId: 'Heading2',
+      keepNext: true,
+    })
+  );
+  if (qual.codes.length === 0) {
+    paras.push(makeDocxParagraph('Belum ada code yang dibuat.', false, 22));
+  } else {
+    const codeRows = qual.codes.map((c) => {
+      const parentName = qual.codes.find((p) => p.id === c.parentId)?.name ?? 'Tema Induk';
+      const freq = qual.quotations.filter((q) => q.codeIds.includes(c.id)).length;
+      return [parentName, c.name, String(freq), c.definition ?? '-'];
+    });
+    paras.push(makeDocxTable(['Kategori Induk', 'Kode', 'Frekuensi', 'Definisi Operasional'], codeRows));
+    paras.push(makeDocxParagraph(''));
+  }
+
+  paras.push(
+    makeDocxParagraph('2. Kutipan Terkode (Quotations)', true, 26, {
+      styleId: 'Heading2',
+      keepNext: true,
+    })
+  );
+  if (qual.quotations.length === 0) {
+    paras.push(makeDocxParagraph('Belum ada kutipan terkode.', false, 22));
+  } else {
+    for (const q of qual.quotations) {
+      const docTitle = qual.documents.find((d) => d.id === q.documentId)?.title ?? 'Dokumen';
+      const codeNames = q.codeIds
+        .map((id) => qual.codes.find((c) => c.id === id)?.name ?? id)
+        .join(', ');
+      const pageNote = q.pageNumber ? ` (Hal. ${q.pageNumber})` : '';
+      paras.push(
+        makeDocxParagraph(`[${docTitle}${pageNote}] Kode: ${codeNames}`, true, 21, {
+          keepNext: true,
+          colorHex: '0F766E',
+          spacingAfter: 40,
+        })
+      );
+      paras.push(
+        makeDocxParagraph(`"${q.exactText}"`, false, 22, {
+          blockquote: true,
+          italic: true,
+          indentLeft: 420,
+          spacingAfter: q.comment ? 40 : 120,
+        })
+      );
+      if (q.comment) {
+        paras.push(
+          makeDocxParagraph(`Catatan Peneliti: ${q.comment}`, false, 20, {
+            colorHex: '475569',
+            indentLeft: 420,
+            spacingAfter: 120,
+          })
+        );
+      }
+    }
+  }
+
+  paras.push(
+    makeDocxParagraph('3. Memo Analitik', true, 26, {
+      styleId: 'Heading2',
+      keepNext: true,
+    })
+  );
+  if (qual.memos.length === 0) {
+    paras.push(makeDocxParagraph('Belum ada memo analitik.', false, 22));
+  } else {
+    for (const m of qual.memos) {
+      paras.push(
+        makeDocxParagraph(m.title, true, 24, {
+          styleId: 'Heading3',
+          keepNext: true,
+        })
+      );
+      for (const line of m.content.split('\n')) {
+        if (line.trim()) paras.push(makeDocxParagraph(line.trim(), false, 22));
+      }
+      paras.push(makeDocxParagraph(''));
+    }
+  }
+
+  return buildDocxPackageBytes(projectName, paras.join('\n    '));
 }
 
 // ============================================================================
@@ -2081,32 +2369,104 @@ export function appendMissingEmpiricalSections(
 
 function makeDocxTable(headers: string[], rows: string[][]): string {
   const colCount = Math.max(1, headers.length);
+  const totalWidthTwips = 9026; // A4 printable width with 1-inch margins
+  const colWidth = Math.floor(totalWidthTwips / colCount);
+  const colWidths = Array.from({ length: colCount }, (_, i) =>
+    i === colCount - 1 ? totalWidthTwips - colWidth * (colCount - 1) : colWidth
+  );
+  const tblGrid = `<w:tblGrid>${colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   const tblBorders = `<w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/></w:tblBorders>`;
   const makeRow = (cells: string[], isHeader: boolean) => {
+    const trPr = isHeader
+      ? '<w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>'
+      : '<w:trPr><w:cantSplit/></w:trPr>';
     const tcs = Array.from({ length: colCount }, (_, i) => {
-      const txt = escapeXml(cells[i] ?? '');
+      const txt = (cells[i] ?? '').trim();
       const shd = isHeader ? '<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>' : '';
-      return `<w:tc><w:tcPr>${shd}<w:tcMar><w:top w:w="70" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${isHeader ? '<w:b/>' : ''}<w:sz w:val="19"/></w:rPr><w:t xml:space="preserve">${txt}</w:t></w:r></w:p></w:tc>`;
+      return `<w:tc><w:tcPr><w:tcW w:w="${colWidths[i]}" w:type="dxa"/>${shd}<w:tcMar><w:top w:w="90" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:left w:w="110" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="40" w:line="260" w:lineRule="auto"/></w:pPr>${makeRichDocxRuns(
+        txt,
+        19,
+        { forceBold: isHeader }
+      )}</w:p></w:tc>`;
     }).join('');
-    return `<w:tr>${tcs}</w:tr>`;
+    return `<w:tr>${trPr}${tcs}</w:tr>`;
   };
-  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>${tblBorders}</w:tblPr>${makeRow(headers, true)}${rows
-    .map((r) => makeRow(r, false))
-    .join('')}</w:tbl>`;
+  return `<w:tbl><w:tblPr><w:tblW w:w="${totalWidthTwips}" w:type="dxa"/><w:tblLayout w:type="fixed"/>${tblBorders}</w:tblPr>${tblGrid}${makeRow(
+    headers,
+    true
+  )}${rows.map((r) => makeRow(r, false)).join('')}</w:tbl>`;
+}
+
+function makeDocxImageParagraph(
+  relId: string,
+  docPrId: number,
+  name: string,
+  widthPx: number,
+  heightPx: number
+): string {
+  const maxWidthEmu = 5650000; // ~15.7 cm fits neatly inside A4 1-inch margins
+  const rawW = Math.max(120, widthPx) * 9525;
+  const rawH = Math.max(80, heightPx) * 9525;
+  const scale = rawW > maxWidthEmu ? maxWidthEmu / rawW : 1;
+  const cx = Math.round(rawW * scale);
+  const cy = Math.round(rawH * scale);
+  const safeName = escapeXml(name);
+  return `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="80" w:after="100"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${docPrId}" name="${safeName}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="${safeName}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 }
 
 export async function exportResearchReportToDocxBytes(
   title: string,
-  markdownContent: string
+  markdownContent: string,
+  options?: DocxExportOptions
 ): Promise<Uint8Array> {
   const blocks: string[] = [];
-  const rawLines = markdownContent.split('\n');
 
+  // Formal Cover Header Block inside Word document
+  blocks.push(
+    makeDocxParagraph(title, true, 32, {
+      styleId: 'Title',
+      align: 'center',
+      spacingBefore: 60,
+      spacingAfter: 60,
+    })
+  );
+  if (options?.subtitle) {
+    blocks.push(
+      makeDocxParagraph(options.subtitle, true, 22, {
+        align: 'center',
+        colorHex: '0F766E',
+        spacingAfter: 40,
+      })
+    );
+  }
+  blocks.push(
+    makeDocxParagraph(
+      options?.metadataLine ??
+        `Naskah Laporan Penelitian · Disusun di AnalyticsHub (nothing. by nad) · ${new Date().toLocaleDateString('id-ID')}`,
+      false,
+      19,
+      {
+        align: 'center',
+        colorHex: '475569',
+        spacingAfter: 160,
+        divider: true,
+      }
+    )
+  );
+
+  const rawLines = markdownContent.split('\n');
   let i = 0;
   while (i < rawLines.length) {
-    const trimmed = rawLines[i].trim();
+    const rawLine = rawLines[i];
+    const trimmed = rawLine.trim();
     if (!trimmed) {
-      blocks.push(makeDocxParagraph(''));
+      i++;
+      continue;
+    }
+
+    // Horizontal divider
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push(makeDocxParagraph('', false, 20, { divider: true, spacingAfter: 140 }));
       i++;
       continue;
     }
@@ -2115,77 +2475,146 @@ export async function exportResearchReportToDocxBytes(
     if (
       trimmed.startsWith('|') &&
       i + 1 < rawLines.length &&
-      rawLines[i + 1].trim().startsWith('|')
+      rawLines[i + 1].trim().startsWith('|') &&
+      /^\|[\s:|-]+\|/.test(rawLines[i + 1].trim())
     ) {
-      const headers = trimmed
-        .split('|')
-        .slice(1, -1)
-        .map((c) => c.replace(/\*\*/g, '').replace(/\*/g, '').trim());
+      const parsePipeRow = (line: string) =>
+        line
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+      const headers = parsePipeRow(trimmed);
       i += 2;
       const bodyRows: string[][] = [];
       while (i < rawLines.length && rawLines[i].trim().startsWith('|')) {
-        bodyRows.push(
-          rawLines[i]
-            .trim()
-            .split('|')
-            .slice(1, -1)
-            .map((c) => c.replace(/\*\*/g, '').replace(/\*/g, '').trim())
-        );
+        bodyRows.push(parsePipeRow(rawLines[i]));
         i++;
       }
       blocks.push(makeDocxTable(headers, bodyRows));
-      blocks.push(makeDocxParagraph(''));
+      blocks.push(makeDocxParagraph('', false, 16, { spacingAfter: 80 }));
       continue;
     }
 
     if (trimmed.startsWith('# ')) {
-      blocks.push(makeDocxParagraph(trimmed.slice(2).replace(/\*\*/g, ''), true, 30));
+      blocks.push(
+        makeDocxParagraph(trimmed.slice(2).trim(), true, 30, {
+          styleId: 'Heading1',
+          keepNext: true,
+          align: 'center',
+          spacingBefore: 240,
+          spacingAfter: 120,
+        })
+      );
     } else if (trimmed.startsWith('## ')) {
-      blocks.push(makeDocxParagraph(trimmed.slice(3).replace(/\*\*/g, ''), true, 26));
+      blocks.push(
+        makeDocxParagraph(trimmed.slice(3).trim(), true, 26, {
+          styleId: 'Heading2',
+          keepNext: true,
+          colorHex: '0F766E',
+          spacingBefore: 220,
+          spacingAfter: 100,
+        })
+      );
     } else if (trimmed.startsWith('### ')) {
-      blocks.push(makeDocxParagraph(trimmed.slice(4).replace(/\*\*/g, ''), true, 23));
+      blocks.push(
+        makeDocxParagraph(trimmed.slice(4).trim(), true, 24, {
+          styleId: 'Heading3',
+          keepNext: true,
+          spacingBefore: 180,
+          spacingAfter: 80,
+        })
+      );
     } else if (trimmed.startsWith('#### ')) {
-      blocks.push(makeDocxParagraph(trimmed.slice(5).replace(/\*\*/g, ''), true, 21));
+      blocks.push(
+        makeDocxParagraph(trimmed.slice(5).trim(), true, 22, {
+          styleId: 'Heading4',
+          keepNext: true,
+          colorHex: '334155',
+          spacingBefore: 140,
+          spacingAfter: 60,
+        })
+      );
     } else if (trimmed.startsWith('> ')) {
-      blocks.push(makeDocxParagraph(`"${trimmed.slice(2).replace(/\*\*/g, '').replace(/\*/g, '')}"`, false, 20));
-    } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-      blocks.push(makeDocxParagraph(`• ${trimmed.slice(2).replace(/\*\*/g, '').replace(/\*/g, '')}`, false, 21));
+      blocks.push(
+        makeDocxParagraph(trimmed.slice(2).trim(), false, 22, {
+          blockquote: true,
+          italic: true,
+          indentLeft: 480,
+          spacingAfter: 110,
+          lineSpacing: 290,
+        })
+      );
+    } else if (/^[-*]\s+/.test(trimmed)) {
+      const indentLevel = rawLine.search(/\S/);
+      blocks.push(
+        makeDocxParagraph(`• ${trimmed.replace(/^[-*]\s+/, '')}`, false, 23, {
+          indentLeft: indentLevel >= 2 ? 720 : 420,
+          hanging: 200,
+          spacingAfter: 80,
+        })
+      );
+    } else if (/^\d+[.)]\s+/.test(trimmed)) {
+      const numMatch = trimmed.match(/^(\d+[.)])\s+(.*)$/);
+      const numPrefix = numMatch ? `${numMatch[1]} ` : '';
+      const numBody = numMatch ? numMatch[2] : trimmed;
+      blocks.push(
+        makeDocxParagraph(`${numPrefix}${numBody}`, false, 23, {
+          indentLeft: 420,
+          hanging: 240,
+          spacingAfter: 80,
+        })
+      );
     } else {
-      const clean = trimmed.replace(/\*\*/g, '').replace(/\*/g, '');
-      blocks.push(makeDocxParagraph(clean, false, 21));
+      blocks.push(
+        makeDocxParagraph(trimmed, false, 24, {
+          align: 'both',
+          spacingAfter: 120,
+          lineSpacing: 340,
+        })
+      );
     }
     i++;
   }
 
-  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>
-    ${blocks.join('\n    ')}
-    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
-  </w:body>
-</w:document>`;
+  const embeddedImages = options?.embeddedImages ?? [];
+  if (embeddedImages.length > 0) {
+    blocks.push(
+      makeDocxParagraph('LAMPIRAN GAMBAR & PETA VISUAL ANALITIK', true, 26, {
+        styleId: 'Heading2',
+        keepNext: true,
+        colorHex: '0F766E',
+        spacingBefore: 260,
+        spacingAfter: 120,
+      })
+    );
+    embeddedImages.forEach((img, idx) => {
+      blocks.push(
+        makeDocxParagraph(img.title, true, 23, {
+          styleId: 'Heading3',
+          keepNext: true,
+          spacingBefore: 160,
+          spacingAfter: 60,
+        })
+      );
+      blocks.push(
+        makeDocxImageParagraph(`rIdImg${idx + 1}`, idx + 10, img.title, img.widthPx, img.heightPx)
+      );
+      if (img.caption) {
+        blocks.push(
+          makeDocxParagraph(img.caption, false, 19, {
+            align: 'center',
+            italic: true,
+            colorHex: '475569',
+            spacingAfter: 160,
+          })
+        );
+      }
+    });
+  }
 
-  const zip = new JSZip();
-  zip.file(
-    '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>`
-  );
-  zip.folder('_rels')?.file(
-    '.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>`
-  );
-  zip.folder('word')?.file('document.xml', documentXml);
-  zip.file('title.txt', title);
-
-  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  return buildDocxPackageBytes(title, blocks.join('\n    '), embeddedImages);
 }
 
 // ============================================================================
