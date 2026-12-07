@@ -21,6 +21,10 @@ import {
   X,
   SlidersHorizontal,
   Globe,
+  Library,
+  ExternalLink,
+  Search,
+  Loader2,
 } from 'lucide-react';
 import {
   Language,
@@ -51,12 +55,18 @@ import { triggerBlobDownload } from '../../utils/fileSystem';
 import {
   AI_CONFIG_EVENT,
   AI_PROVIDER_META,
+  fetchLiveScholarlyLiterature,
   getStoredAiKey,
   getStoredAiProvider,
   invokeQualitativeGemini,
   setStoredAiKey,
   setStoredAiProvider,
 } from '../../utils/geminiClient';
+import {
+  buildLocalLiteratureMarkdownSection,
+  type AcademicReference,
+  type LiteratureSearchResult,
+} from '../../utils/literatureSearch';
 import {
   splitTranscriptIntoChunks,
   type AiProvider,
@@ -381,26 +391,83 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
 function appendGroundingReferencesSection(
   markdown: string,
   sources: { title: string; uri: string }[] | undefined,
+  literatureRefs: AcademicReference[] | undefined,
   lang: Language
 ): string {
-  if (!sources || sources.length === 0) return markdown;
-  const unique: { title: string; uri: string }[] = [];
-  const seen = new Set<string>();
-  for (const s of sources) {
-    const uri = (s.uri ?? '').trim();
-    if (!/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
-    seen.add(uri);
-    unique.push({ title: (s.title ?? uri).trim() || uri, uri });
+  const lowerMd = markdown.toLowerCase();
+  const lines: string[] = [];
+
+  const litList = (literatureRefs ?? []).filter((ref) => {
+    const url = (ref.url ?? '').trim();
+    const doi = (ref.doi ?? '').trim().toLowerCase();
+    if (!/^https?:\/\//i.test(url)) return false;
+    if (lowerMd.includes(url.toLowerCase())) return false;
+    if (doi && lowerMd.includes(doi)) return false;
+    return true;
+  });
+
+  if (litList.length > 0) {
+    const recent = litList.filter((r) => r.sourceType !== 'book' && r.year >= 2021);
+    const prior = litList.filter((r) => r.sourceType !== 'book' && r.year <= 2020);
+    const books = litList.filter((r) => r.sourceType === 'book');
+
+    if (recent.length > 0) {
+      lines.push(
+        lang === 'id'
+          ? '#### Referensi Jurnal & Penelitian Terbaru (2021–2026)'
+          : '#### Recent Journal References (2021–2026)'
+      );
+      recent.forEach((r, idx) => {
+        lines.push(`- ${idx + 1}. ${r.apaCitation}`);
+      });
+    }
+    if (prior.length > 0) {
+      lines.push(
+        lang === 'id'
+          ? '#### Referensi Penelitian Sebelumnya yang Terkait'
+          : '#### Related Prior Studies'
+      );
+      prior.forEach((r, idx) => {
+        lines.push(`- ${idx + 1}. ${r.apaCitation}`);
+      });
+    }
+    if (books.length > 0) {
+      lines.push(
+        lang === 'id' ? '#### Referensi Buku & Monograf' : '#### Reference Books & Monographs'
+      );
+      books.forEach((r, idx) => {
+        lines.push(`- ${idx + 1}. ${r.apaCitation}`);
+      });
+    }
   }
-  if (unique.length === 0) return markdown;
+
+  const extraGrounding: { title: string; uri: string }[] = [];
+  const seen = new Set<string>(litList.map((r) => r.url.toLowerCase()));
+  for (const s of sources ?? []) {
+    const uri = (s.uri ?? '').trim();
+    if (!/^https?:\/\//i.test(uri)) continue;
+    const low = uri.toLowerCase();
+    if (seen.has(low) || lowerMd.includes(low)) continue;
+    seen.add(low);
+    extraGrounding.push({ title: (s.title ?? uri).trim() || uri, uri });
+  }
+  if (extraGrounding.length > 0) {
+    lines.push(
+      lang === 'id'
+        ? '#### Tautan Penelusuran Web Pendukung'
+        : '#### Supporting Web Search Sources'
+    );
+    extraGrounding.forEach((s, idx) => {
+      lines.push(`- ${idx + 1}. [${s.title}](${s.uri})`);
+    });
+  }
+
+  if (lines.length === 0) return markdown;
   const heading =
     lang === 'id'
-      ? '### Referensi Penelitian Terbaru Pendukung (Grounding)'
-      : '### Supporting Recent Research References (Grounding)';
-  const bullets = unique
-    .map((s, idx) => `- ${idx + 1}. [${s.title}](${s.uri})`)
-    .join('\n');
-  return `${markdown.trimEnd()}\n\n${heading}\n${bullets}\n`;
+      ? '### Referensi Jurnal, Penelitian Terkait & Buku Terverifikasi'
+      : '### Verified Journals, Prior Studies & Book References';
+  return `${markdown.trimEnd()}\n\n${heading}\n${lines.join('\n')}\n`;
 }
 
 function renderAcademicMarkdown(markdown: string): React.ReactNode[] {
@@ -514,6 +581,14 @@ function renderAcademicMarkdown(markdown: string): React.ReactNode[] {
           <span>{renderInlineFormatting(line.slice(2))}</span>
         </div>
       );
+    } else if (/^\d+\.\s+/.test(line)) {
+      const m = line.match(/^(\d+\.)\s+(.*)$/);
+      nodes.push(
+        <div key={`oli_${i}`} className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed pl-2 my-1">
+          <span className="text-[#0F766E] dark:text-teal-400 font-bold tabular-nums shrink-0">{m?.[1]}</span>
+          <span>{renderInlineFormatting(m?.[2] ?? line)}</span>
+        </div>
+      );
     } else {
       nodes.push(
         <p key={`p_${i}`} className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed my-2">
@@ -597,6 +672,9 @@ export const ReportWorkspace: React.FC<Props> = ({
   const [aiProgressStage, setAiProgressStage] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [showKeyBox, setShowKeyBox] = useState(false);
+  const [litLoading, setLitLoading] = useState(false);
+  const [literatureResult, setLiteratureResult] = useState<LiteratureSearchResult | null>(null);
+  const [showLiteraturePanel, setShowLiteraturePanel] = useState(false);
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => getStoredAiProvider());
   const [userGeminiKey, setUserGeminiKey] = useState<string>(() =>
     getStoredAiKey(getStoredAiProvider())
@@ -653,7 +731,57 @@ export const ReportWorkspace: React.FC<Props> = ({
       studyProgram,
       researchAspects,
     });
-    persistDraft(generated, 'local_template');
+    const withLit =
+      includeRecentResearch && literatureResult && literatureResult.allReferences.length > 0
+        ? appendGroundingReferencesSection(generated, undefined, literatureResult.allReferences, lang)
+        : generated;
+    persistDraft(withLit, 'local_template');
+  };
+
+  const handleSearchLiveLiterature = async (insertAfter = false) => {
+    setAiError(null);
+    setLitLoading(true);
+    try {
+      const res = await fetchLiveScholarlyLiterature({
+        studyTitle: project.manifest.name,
+        studyProgram: studyProgram.trim() || undefined,
+        researchAspects,
+        keywords: project.qualitative.codes.slice(0, 6).map((c) => c.name),
+        includeRecent: true,
+        includeFoundationalAndBooks: true,
+      });
+      setLiteratureResult(res);
+      setShowLiteraturePanel(true);
+
+      if (insertAfter && res.allReferences.length > 0) {
+        const marker =
+          lang === 'id'
+            ? '### Kajian Literatur Pendukung: Penelitian Terbaru, Penelitian Terdahulu & Buku Rujukan'
+            : '### Supporting Literature: Recent Studies, Prior Research & Academic Books';
+        const litBlock = buildLocalLiteratureMarkdownSection(res, lang);
+        const stripped = draftText.includes(marker)
+          ? draftText.slice(0, draftText.indexOf(marker)).trimEnd()
+          : draftText.trimEnd();
+        persistDraft(`${stripped}\n\n${litBlock}\n`, existingReport?.generatedBy ?? 'local_template');
+      }
+    } catch (err) {
+      setAiError((err as Error).message || 'Gagal menelusuri referensi jurnal & buku dari internet.');
+    } finally {
+      setLitLoading(false);
+    }
+  };
+
+  const handleInsertLiteratureToDraft = () => {
+    if (!literatureResult || literatureResult.allReferences.length === 0) return;
+    const marker =
+      lang === 'id'
+        ? '### Kajian Literatur Pendukung: Penelitian Terbaru, Penelitian Terdahulu & Buku Rujukan'
+        : '### Supporting Literature: Recent Studies, Prior Research & Academic Books';
+    const litBlock = buildLocalLiteratureMarkdownSection(literatureResult, lang);
+    const stripped = draftText.includes(marker)
+      ? draftText.slice(0, draftText.indexOf(marker)).trimEnd()
+      : draftText.trimEnd();
+    persistDraft(`${stripped}\n\n${litBlock}\n`, existingReport?.generatedBy ?? 'local_template');
   };
 
   const buildReportAiInputs = (qual: QualitativeWorkspaceData) => {
@@ -757,7 +885,20 @@ export const ReportWorkspace: React.FC<Props> = ({
       )) as {
         reportMarkdown?: string;
         groundingSources?: { title: string; uri: string }[];
+        literatureReferences?: AcademicReference[];
       };
+
+      if (data.literatureReferences && data.literatureReferences.length > 0) {
+        const refs = data.literatureReferences;
+        setLiteratureResult({
+          query: studyProgram.trim() || project.manifest.name,
+          recentJournals: refs.filter((r) => r.sourceType !== 'book' && r.year >= 2021),
+          priorStudies: refs.filter((r) => r.sourceType !== 'book' && r.year <= 2020),
+          books: refs.filter((r) => r.sourceType === 'book'),
+          allReferences: refs,
+          fetchedAt: new Date().toISOString(),
+        });
+      }
 
       if (data.reportMarkdown) {
         setAiProgressPct(100);
@@ -765,6 +906,7 @@ export const ReportWorkspace: React.FC<Props> = ({
         const withRefs = appendGroundingReferencesSection(
           data.reportMarkdown,
           data.groundingSources,
+          data.literatureReferences,
           lang
         );
         const enriched = appendMissingEmpiricalSections(withRefs, project, lang);
@@ -1054,7 +1196,20 @@ export const ReportWorkspace: React.FC<Props> = ({
       )) as {
         reportMarkdown?: string;
         groundingSources?: { title: string; uri: string }[];
+        literatureReferences?: AcademicReference[];
       };
+
+      if (reportData.literatureReferences && reportData.literatureReferences.length > 0) {
+        const refs = reportData.literatureReferences;
+        setLiteratureResult({
+          query: studyProgram.trim() || project.manifest.name,
+          recentJournals: refs.filter((r) => r.sourceType !== 'book' && r.year >= 2021),
+          priorStudies: refs.filter((r) => r.sourceType !== 'book' && r.year <= 2020),
+          books: refs.filter((r) => r.sourceType === 'book'),
+          allReferences: refs,
+          fetchedAt: new Date().toISOString(),
+        });
+      }
 
       if (reportData.reportMarkdown) {
         setAiProgressPct(100);
@@ -1066,6 +1221,7 @@ export const ReportWorkspace: React.FC<Props> = ({
         const withRefs = appendGroundingReferencesSection(
           reportData.reportMarkdown,
           reportData.groundingSources,
+          reportData.literatureReferences,
           lang
         );
         const enriched = appendMissingEmpiricalSections(
@@ -1639,8 +1795,8 @@ export const ReportWorkspace: React.FC<Props> = ({
             }`}
             title={
               lang === 'id'
-                ? 'Sertakan kajian & referensi penelitian terbaru (2021–2026) via Google Search Grounding'
-                : 'Include supporting recent research (2021–2026) via Google Search Grounding'
+                ? 'Otomatis telusuri jurnal terbaru (2021–2026), penelitian sebelumnya, dan buku rujukan dari internet (OpenAlex, Crossref & Search Grounding)'
+                : 'Automatically fetch recent journals (2021–2026), prior studies, and books from the web'
             }
           >
             <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -1652,6 +1808,34 @@ export const ReportWorkspace: React.FC<Props> = ({
                 : includeRecentResearch
                   ? 'Recent Research: On'
                   : 'Recent Research: Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-fetch-literature"
+            disabled={litLoading}
+            onClick={() => handleSearchLiveLiterature(false)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100/80 disabled:opacity-50 whitespace-nowrap shrink-0"
+            title={
+              lang === 'id'
+                ? 'Cari langsung jurnal terbaru, penelitian terdahulu terkait & buku rujukan di internet'
+                : 'Search live recent journals, prior studies & reference books online'
+            }
+          >
+            {litLoading ? (
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            ) : (
+              <Search className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {litLoading
+                ? lang === 'id'
+                  ? 'Mencari Literatur...'
+                  : 'Searching...'
+                : lang === 'id'
+                  ? `Cari Jurnal & Buku${literatureResult ? ` (${literatureResult.allReferences.length})` : ''}`
+                  : `Find Journals & Books${literatureResult ? ` (${literatureResult.allReferences.length})` : ''}`}
             </span>
           </button>
 
@@ -1752,6 +1936,107 @@ export const ReportWorkspace: React.FC<Props> = ({
       {aiError && (
         <div className="px-4 py-2 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 print:hidden">
           {aiError}
+        </div>
+      )}
+
+      {/* Live Scholarly Literature Drawer (Recent Journals 2021-2026, Prior Studies & Books) */}
+      {showLiteraturePanel && literatureResult && (
+        <div
+          data-testid="report-literature-panel"
+          className="px-4 py-3 bg-indigo-50/50 dark:bg-slate-900 border-b border-indigo-200/80 dark:border-slate-800 space-y-2.5 max-h-72 overflow-y-auto print:hidden"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Library className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span className="font-bold text-slate-900 dark:text-white">
+                {lang === 'id'
+                  ? `Referensi Jurnal & Buku Terverifikasi (${literatureResult.allReferences.length})`
+                  : `Verified Journal & Book References (${literatureResult.allReferences.length})`}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {literatureResult.recentJournals.length} terbaru (2021–2026) ·{' '}
+                {literatureResult.priorStudies.length} terdahulu · {literatureResult.books.length} buku
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {literatureResult.allReferences.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="btn-insert-literature"
+                  onClick={handleInsertLiteratureToDraft}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59]"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{lang === 'id' ? 'Sisipkan ke Bab IV' : 'Insert to Chapter IV'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowLiteraturePanel(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-stone-200/60 dark:hover:bg-slate-800"
+                aria-label="Tutup panel literatur"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {literatureResult.allReferences.length === 0 ? (
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {lang === 'id'
+                ? 'Belum ada referensi yang cocok. Isi Judul Penelitian, Program Studi, atau Aspek Penelitian terlebih dahulu lalu klik Cari Jurnal & Buku lagi.'
+                : 'No matching references found yet. Fill in Study Title, Study Program, or Aspects and try again.'}
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {literatureResult.allReferences.map((ref) => {
+                const badgeText =
+                  ref.sourceType === 'book'
+                    ? 'Buku Rujukan'
+                    : ref.year >= 2021
+                      ? `Terbaru ${ref.year}`
+                      : `Terdahulu ${ref.year}`;
+                const badgeClass =
+                  ref.sourceType === 'book'
+                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    : ref.year >= 2021
+                      ? 'bg-teal-100 text-[#0F766E] dark:bg-teal-950/60 dark:text-teal-300'
+                      : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
+                return (
+                  <div
+                    key={ref.id}
+                    className="rounded-lg border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/80 p-2.5 text-[11px] space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${badgeClass}`}>
+                        {badgeText}
+                      </span>
+                      <a
+                        href={ref.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0F766E] dark:text-teal-400 hover:underline"
+                      >
+                        <span>{ref.doi ? 'DOI' : 'Buka'}</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white leading-snug">
+                      {ref.title}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {ref.authors.slice(0, 3).join(', ')} ({ref.year}) · {ref.venue}
+                    </div>
+                    {ref.abstractSnippet && (
+                      <p className="text-[10px] text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                        {ref.abstractSnippet}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

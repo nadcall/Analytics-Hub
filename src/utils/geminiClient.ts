@@ -7,6 +7,13 @@ import {
   type AiProvider,
   type QualitativeAiPayload,
 } from './geminiQualitativeSpec';
+import {
+  fetchScholarlyLiterature,
+  formatLiteraturePromptContext,
+  type AcademicReference,
+  type LiteratureSearchInput,
+  type LiteratureSearchResult,
+} from './literatureSearch';
 
 const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 const OPENAI_MODELS = ['gpt-4o', 'gpt-4o-mini'];
@@ -132,7 +139,33 @@ async function executeDirectBrowserAi(
   apiKey: string,
   payload: QualitativeAiPayload
 ): Promise<Record<string, unknown>> {
-  const built = buildQualitativeGeminiRequest(payload);
+  let effectivePayload = payload;
+  let litRefs: AcademicReference[] = [];
+  if (
+    effectivePayload.action === 'write_full_report' &&
+    effectivePayload.includeRecentResearch !== false &&
+    !effectivePayload.literatureContext?.trim()
+  ) {
+    try {
+      const lit = await fetchScholarlyLiterature({
+        studyTitle: effectivePayload.studyTitle,
+        studyProgram: effectivePayload.studyProgram,
+        researchAspects: effectivePayload.researchAspects,
+        keywords: effectivePayload.existingCodes?.slice(0, 6),
+        includeRecent: true,
+        includeFoundationalAndBooks: true,
+      });
+      litRefs = lit.allReferences;
+      const formattedLit = formatLiteraturePromptContext(lit);
+      if (formattedLit) {
+        effectivePayload = { ...effectivePayload, literatureContext: formattedLit };
+      }
+    } catch {
+      // ignore direct browser literature timeout
+    }
+  }
+
+  const built = buildQualitativeGeminiRequest(effectivePayload);
   if (built.error || !built.request) {
     throw new Error(built.error || 'Permintaan AI tidak valid.');
   }
@@ -170,7 +203,12 @@ async function executeDirectBrowserAi(
           throw new Error(data?.error?.message || `OpenAI API error (${resp.status})`);
         }
         const text = data.choices?.[0]?.message?.content ?? '';
-        if (resultField) return { [resultField]: text };
+        if (resultField) {
+          return {
+            [resultField]: text,
+            ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
+          };
+        }
         return safeParseAiJson(text, emptyJsonFallback ?? {});
       } catch (err) {
         lastErr = err;
@@ -216,7 +254,12 @@ async function executeDirectBrowserAi(
           .filter((b) => b.type === 'text' && typeof b.text === 'string')
           .map((b) => b.text ?? '')
           .join('\n');
-        if (resultField) return { [resultField]: text };
+        if (resultField) {
+          return {
+            [resultField]: text,
+            ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
+          };
+        }
         return safeParseAiJson(text, emptyJsonFallback ?? {});
       } catch (err) {
         lastErr = err;
@@ -276,6 +319,7 @@ async function executeDirectBrowserAi(
           return {
             [resultField]: response.text ?? '',
             ...(groundingSources.length > 0 ? { groundingSources } : {}),
+            ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
           };
         }
         return safeParseAiJson(response.text, emptyJsonFallback ?? {});
@@ -378,4 +422,31 @@ export async function invokeQualitativeGemini(
   }
 
   throw new Error(`Gagal memanggil ${AI_PROVIDER_META[provider].shortName} API.`);
+}
+
+export async function fetchLiveScholarlyLiterature(
+  input: LiteratureSearchInput
+): Promise<LiteratureSearchResult> {
+  try {
+    const resp = await fetch('/api/research/literature', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const raw = await resp.text();
+    if (!/^\s*</.test(raw) && raw.trim()) {
+      const parsed = JSON.parse(raw) as LiteratureSearchResult & { error?: string };
+      if (!resp.ok) {
+        throw new Error(parsed.error || 'Gagal mencari literatur ilmiah.');
+      }
+      if (Array.isArray(parsed.allReferences)) {
+        return parsed;
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && !/failed to fetch|networkerror|json|unexpected token/i.test(err.message)) {
+      throw err;
+    }
+  }
+  return fetchScholarlyLiterature(input);
 }

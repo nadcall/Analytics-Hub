@@ -43,6 +43,7 @@ export interface QualitativeAiPayload {
   memosSummary?: string;
   quantAnalysesSummary?: string;
   includeRecentResearch?: boolean;
+  literatureContext?: string;
 }
 
 /**
@@ -127,6 +128,7 @@ export function buildQualitativeGeminiRequest(
     memosSummary,
     quantAnalysesSummary,
     includeRecentResearch,
+    literatureContext,
   } = payload;
 
   if (action === 'build_network') {
@@ -296,15 +298,16 @@ Susun sub-bab bernomor berikut secara berurutan dan kaya penjelasan:
 ### 4.5 Model Konseptual dan Dinamika Hubungan Kausal (Network View)
 (Sertakan tabel Markdown relasi sumber–hubungan–tujuan–alasan logis + penjelasan mendalam alur kausal/mitigasi/dukungan antar-konsep).
 ${quantAnalysesSummary?.trim() ? '### 4.6 Integrasi Temuan Statistik Kuantitatif (Triangulasi Mixed-Methods)\n(Uraikan tabel APA statistik & konvergensi dengan temuan kualitatif).\n### 4.7' : '### 4.6'} Pembahasan Akademik & Implikasi Bidang ${studyProgram?.trim() || 'Terkait'}
-(${depthGuidance} Uraikan sintesis konseptual terhadap ${cleanAspects.length > 0 ? 'setiap aspek penelitian' : 'seluruh temuan utama'}, keterbatasan, dan implikasi praktis/kebijakan).
+(${depthGuidance} Uraikan sintesis konseptual terhadap ${cleanAspects.length > 0 ? 'setiap aspek penelitian' : 'seluruh temuan utama'}, keterbatasan, dan implikasi praktis/kebijakan).`,
 
-${
-  includeRecentResearch !== false
-    ? `DUKUNGAN PENELITIAN TERBARU (2021–2026): Pada sub-bab Pembahasan (${quantAnalysesSummary?.trim() ? '4.7' : '4.6'}), WAJIB kaitkan, bandingkan, dan dukung temuan lapangan dengan penelitian empiris atau artikel jurnal terbaru (tahun 2021–2026)${studyProgram?.trim() ? ` dalam disiplin ilmu ${studyProgram.trim()}` : ''} (cantumkan nama penulis, tahun, fokus temuan, serta bagaimana riset tersebut menguatkan atau membedakan hasil penelitian ini). Gunakan hasil pencarian literatur terkini apabila tersedia tanpa mengarang referensi palsu.`
-    : ''
-}
+          literatureContext?.trim()
+            ? `REFERENSI ILMIAH TERVERIFIKASI DARI INTERNET (HASIL PENCARIAN JURNAL & BUKU REAL-TIME — WAJIB DIRUJUK):\n${literatureContext.slice(0, 9000)}`
+            : '',
+          includeRecentResearch !== false
+            ? `DUKUNGAN PENELITIAN TERBARU (2021–2026), PENELITIAN TERDAHULU & BUKU RUJUKAN: Pada sub-bab Pembahasan (${quantAnalysesSummary?.trim() ? '4.7' : '4.6'}), WAJIB kaitkan, bandingkan, dan dukung temuan lapangan dengan:\n1) Artikel jurnal / penelitian empiris terbaru (tahun 2021–2026)${studyProgram?.trim() ? ` di bidang ${studyProgram.trim()}` : ''},\n2) Penelitian sebelumnya yang terkait (studi terdahulu relevan sebagai pembanding historis/empiris),\n3) Buku atau monograf teori rujukan yang sesuai dengan fokus penelitian.\nGunakan referensi terverifikasi yang tersedia di atas (cantumkan sitasi in-text Penulis, Tahun, fokus temuan, serta bagaimana riset/buku tersebut menguatkan atau membedakan hasil penelitian ini). Akhiri dengan sub-bab ### Daftar Pustaka / Referensi Pendukung berisi daftar sitasi format APA lengkap beserta tautan/DOI asli dari daftar di atas — DILARANG mengarang nama penulis, judul jurnal/buku, atau DOI palsu.`
+            : '',
 
-PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas tanpa mengarang responden atau angka fiktif.`,
+          'PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas tanpa mengarang responden atau angka fiktif.',
         ]
           .filter(Boolean)
           .join('\n\n'),

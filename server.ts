@@ -12,6 +12,12 @@ import {
   type BuiltGeminiRequest,
   type QualitativeAiPayload,
 } from './src/utils/geminiQualitativeSpec';
+import {
+  fetchScholarlyLiterature,
+  formatLiteraturePromptContext,
+  type AcademicReference,
+  type LiteratureSearchResult,
+} from './src/utils/literatureSearch';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -201,7 +207,37 @@ async function createApp() {
       return;
     }
 
-    const built = buildQualitativeGeminiRequest(payload as QualitativeAiPayload);
+    // Enrich Bab IV report generation with real live scholarly literature (recent journals, prior studies & books)
+    // across ALL providers (Gemini, OpenAI, Claude) when includeRecentResearch is active.
+    let effectivePayload: QualitativeAiPayload = payload as QualitativeAiPayload;
+    let fetchedLiterature: LiteratureSearchResult | null = null;
+    if (
+      effectivePayload.action === 'write_full_report' &&
+      effectivePayload.includeRecentResearch !== false &&
+      !effectivePayload.literatureContext?.trim()
+    ) {
+      try {
+        fetchedLiterature = await fetchScholarlyLiterature({
+          studyTitle: effectivePayload.studyTitle,
+          studyProgram: effectivePayload.studyProgram,
+          researchAspects: effectivePayload.researchAspects,
+          keywords: effectivePayload.existingCodes?.slice(0, 6),
+          includeRecent: true,
+          includeFoundationalAndBooks: true,
+        });
+        const formattedLit = formatLiteraturePromptContext(fetchedLiterature);
+        if (formattedLit) {
+          effectivePayload = {
+            ...effectivePayload,
+            literatureContext: formattedLit,
+          };
+        }
+      } catch {
+        // Non-fatal: continue AI synthesis even if external scholarly API times out
+      }
+    }
+
+    const built = buildQualitativeGeminiRequest(effectivePayload);
     if (built.error || !built.request) {
       res.status(400).json({ error: built.error || 'Permintaan tidak valid.' });
       return;
@@ -209,17 +245,24 @@ async function createApp() {
 
     const { contents, systemInstruction, responseSchema, emptyJsonFallback, resultField } =
       built.request;
+    const litRefs: AcademicReference[] = fetchedLiterature?.allReferences ?? [];
 
     try {
       if (provider === 'openai') {
-        const result = await runOpenAiRequest(apiKey, payload, built.request);
-        res.json(result);
+        const result = await runOpenAiRequest(apiKey, effectivePayload, built.request);
+        res.json({
+          ...result,
+          ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
+        });
         return;
       }
 
       if (provider === 'claude') {
         const result = await runClaudeRequest(apiKey, built.request);
-        res.json(result);
+        res.json({
+          ...result,
+          ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
+        });
         return;
       }
 
@@ -278,6 +321,7 @@ async function createApp() {
               res.json({
                 [resultField]: response.text ?? '',
                 ...(groundingSources.length > 0 ? { groundingSources } : {}),
+                ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
               });
               return;
             }
@@ -318,6 +362,40 @@ async function createApp() {
 
   app.post('/api/gemini/qualitative', handleQualitativeAi);
   app.post('/api/ai/qualitative', handleQualitativeAi);
+
+  app.post('/api/research/literature', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const studyTitle = typeof body.studyTitle === 'string' ? body.studyTitle.slice(0, 220) : '';
+      const studyProgram = typeof body.studyProgram === 'string' ? body.studyProgram.slice(0, 140) : '';
+      const researchAspects = Array.isArray(body.researchAspects)
+        ? body.researchAspects.filter((x): x is string => typeof x === 'string').slice(0, 8)
+        : [];
+      const keywords = Array.isArray(body.keywords)
+        ? body.keywords.filter((x): x is string => typeof x === 'string').slice(0, 8)
+        : [];
+      const includeRecent = body.includeRecent !== false;
+      const includeFoundationalAndBooks = body.includeFoundationalAndBooks !== false;
+
+      if (!studyTitle.trim() && !studyProgram.trim() && researchAspects.length === 0 && keywords.length === 0) {
+        res.status(400).json({ error: 'Judul, Program Studi, atau kata kunci penelitian wajib diisi.' });
+        return;
+      }
+
+      const result = await fetchScholarlyLiterature({
+        studyTitle,
+        studyProgram,
+        researchAspects,
+        keywords,
+        includeRecent,
+        includeFoundationalAndBooks,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mencari literatur ilmiah.';
+      res.status(502).json({ error: msg });
+    }
+  });
 
   // Never let unknown /api/* requests fall through to HTML SPA fallback
   app.all('/api/*', (_req, res) => {
