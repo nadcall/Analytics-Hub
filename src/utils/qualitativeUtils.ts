@@ -1212,10 +1212,40 @@ const OUTCOME_CUES =
 const TENSION_CUES =
   /(kontras|meski|namun|tetapi|walau|bertentangan|menghambat|konflik|issue|tension|contrast|despite|however|contradict)/i;
 
+export interface InferNetworkOptions {
+  focusTerms?: string[];
+  maxCrossRelations?: number;
+  maxDegreePerCode?: number;
+  replaceAutoRelations?: boolean;
+}
+
 export function inferLocalCodeRelations(
-  qual: QualitativeWorkspaceData
+  qual: QualitativeWorkspaceData,
+  options: InferNetworkOptions = {}
 ): { relations: QualCodeRelation[]; addedCount: number } {
-  const existing = [...qual.relations];
+  const {
+    focusTerms = [],
+    maxCrossRelations = 12,
+    maxDegreePerCode = 3,
+    replaceAutoRelations = false,
+  } = options;
+
+  const normalizedFocus = focusTerms
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length >= 2);
+
+  const matchesFocus = (code: QualCode): boolean => {
+    if (normalizedFocus.length === 0) return false;
+    const parentName = code.parentId
+      ? qual.codes.find((p) => p.id === code.parentId)?.name ?? ''
+      : '';
+    const hay = `${code.name} ${code.definition ?? ''} ${parentName}`.toLowerCase();
+    return normalizedFocus.some((term) => hay.includes(term));
+  };
+
+  const existing = replaceAutoRelations
+    ? qual.relations.filter((r) => !r.id.startsWith('rel_auto_'))
+    : [...qual.relations];
   const seenKey = new Set(
     existing.map((r) => `${r.sourceCodeId}__${r.targetCodeId}__${r.relation}`)
   );
@@ -1227,11 +1257,11 @@ export function inferLocalCodeRelations(
     relation: QualRelationType,
     reason?: string,
     strength: 'high' | 'medium' | 'low' = 'medium'
-  ) => {
-    if (sourceCodeId === targetCodeId) return;
+  ): boolean => {
+    if (sourceCodeId === targetCodeId) return false;
     const key = `${sourceCodeId}__${targetCodeId}__${relation}`;
     const revKey = `${targetCodeId}__${sourceCodeId}__${relation}`;
-    if (seenKey.has(key) || (relation === 'associated_with' && seenKey.has(revKey))) return;
+    if (seenKey.has(key) || (relation === 'associated_with' && seenKey.has(revKey))) return false;
     seenKey.add(key);
     existing.push({
       id: `rel_auto_${Date.now()}_${addedCount}_${Math.random().toString(36).slice(2, 5)}`,
@@ -1242,13 +1272,29 @@ export function inferLocalCodeRelations(
       strength,
     });
     addedCount++;
+    return true;
   };
 
-  // 1. Hierarchical relations (child is_part_of parent)
+  const freqMap = new Map<string, number>();
+  for (const c of qual.codes) {
+    freqMap.set(c.id, qual.quotations.filter((q) => q.codeIds.includes(c.id)).length);
+  }
+
+  // 1. Hierarchical relations (child is_part_of parent) — skip noisy 0-quote leaves on huge codebooks
   const idSet = new Set(qual.codes.map((c) => c.id));
+  const compactHierarchy = qual.codes.length > 14;
   for (const c of qual.codes) {
     if (c.parentId && idSet.has(c.parentId)) {
-      const pName = qual.codes.find((p) => p.id === c.parentId)?.name ?? 'Induk';
+      const childFreq = freqMap.get(c.id) ?? 0;
+      const parentFreq = freqMap.get(c.parentId) ?? 0;
+      const parentObj = qual.codes.find((p) => p.id === c.parentId);
+      const focusRelevant =
+        normalizedFocus.length === 0 ||
+        matchesFocus(c) ||
+        (parentObj ? matchesFocus(parentObj) : false);
+      if (!focusRelevant) continue;
+      if (compactHierarchy && childFreq === 0 && parentFreq === 0) continue;
+      const pName = parentObj?.name ?? 'Induk';
       pushUnique(
         c.id,
         c.parentId,
@@ -1259,18 +1305,27 @@ export function inferLocalCodeRelations(
     }
   }
 
-  // 2. Logic-driven relations from frequency, semantic polarity, causal role & co-occurrence
-  const freqMap = new Map<string, number>();
-  for (const c of qual.codes) {
-    freqMap.set(c.id, qual.quotations.filter((q) => q.codeIds.includes(c.id)).length);
-  }
+  // 2. Logic-driven cross-relations ranked by evidence strength & research-focus relevance
   const co = computeCodeCoOccurrence(qual);
+  interface CandidateRel {
+    sourceId: string;
+    targetId: string;
+    relation: QualRelationType;
+    reason: string;
+    strength: 'high' | 'medium' | 'low';
+    score: number;
+  }
+  const candidates: CandidateRel[] = [];
 
   for (let i = 0; i < qual.codes.length; i++) {
     for (let j = i + 1; j < qual.codes.length; j++) {
       const codeA = qual.codes[i];
       const codeB = qual.codes[j];
       if (codeA.parentId === codeB.id || codeB.parentId === codeA.id) continue;
+
+      if (normalizedFocus.length > 0 && !matchesFocus(codeA) && !matchesFocus(codeB)) {
+        continue;
+      }
 
       const coIdxA = co.codes.findIndex((c) => c.id === codeA.id);
       const coIdxB = co.codes.findIndex((c) => c.id === codeB.id);
@@ -1286,6 +1341,11 @@ export function inferLocalCodeRelations(
 
       const freqA = freqMap.get(codeA.id) ?? 0;
       const freqB = freqMap.get(codeB.id) ?? 0;
+      // On medium/large codebooks, avoid linking weakly co-present codes across a single shared doc unless they actually co-occur
+      if (qual.codes.length > 10 && coCount === 0 && sharedDocs.length < 2 && normalizedFocus.length === 0) {
+        continue;
+      }
+
       const textA = `${codeA.name} ${codeA.definition ?? ''}`;
       const textB = `${codeB.name} ${codeB.definition ?? ''}`;
 
@@ -1313,99 +1373,113 @@ export function inferLocalCodeRelations(
           ? `${coCount} kutipan bersama & ${sharedDocs.length} dokumen`
           : `muncul bersama di ${sharedDocs.length} dokumen`;
 
-      // Determine diversified, non-uniform logical relation type & direction
+      const focusBonus =
+        (matchesFocus(codeA) ? 4 : 0) + (matchesFocus(codeB) ? 4 : 0);
+      const baseScore = coCount * 5 + sharedDocs.length * 1.5 + Math.min(freqA, freqB) * 0.6 + focusBonus;
+
       if (isSupportA && isBarrierB) {
-        pushUnique(
-          codeA.id,
-          codeB.id,
-          hasTensionComment ? 'contradicts' : 'mitigates',
-          hasTensionComment
+        candidates.push({
+          sourceId: codeA.id,
+          targetId: codeB.id,
+          relation: hasTensionComment ? 'contradicts' : 'mitigates',
+          reason: hasTensionComment
             ? `Faktor "${codeA.name}" (${freqA}x) muncul berhadapan langsung dengan kendala "${codeB.name}" (${freqB}x) (${evidenceNote}).`
             : `Faktor pendukung "${codeA.name}" (${freqA}x) berpotensi meringankan hambatan "${codeB.name}" (${freqB}x) (${evidenceNote}).`,
-          strength
-        );
+          strength,
+          score: baseScore + 3,
+        });
       } else if (isSupportB && isBarrierA) {
-        pushUnique(
-          codeB.id,
-          codeA.id,
-          hasTensionComment ? 'contradicts' : 'mitigates',
-          hasTensionComment
+        candidates.push({
+          sourceId: codeB.id,
+          targetId: codeA.id,
+          relation: hasTensionComment ? 'contradicts' : 'mitigates',
+          reason: hasTensionComment
             ? `Faktor "${codeB.name}" (${freqB}x) muncul berhadapan langsung dengan kendala "${codeA.name}" (${freqA}x) (${evidenceNote}).`
             : `Faktor pendukung "${codeB.name}" (${freqB}x) berpotensi meringankan hambatan "${codeA.name}" (${freqA}x) (${evidenceNote}).`,
-          strength
-        );
+          strength,
+          score: baseScore + 3,
+        });
       } else if (isOutcomeB && !isOutcomeA) {
         const rel: QualRelationType = isBarrierA || isCauseA ? 'causes' : isSupportA ? 'supports' : 'influences';
-        pushUnique(
-          codeA.id,
-          codeB.id,
-          rel,
-          rel === 'causes'
-            ? `"${codeA.name}" (${freqA}x) menjadi pemicu langsung terhadap "${codeB.name}" (${freqB}x) (${evidenceNote}).`
-            : rel === 'supports'
-              ? `"${codeA.name}" (${freqA}x) memperkuat terwujudnya "${codeB.name}" (${freqB}x) (${evidenceNote}).`
-              : `"${codeA.name}" (${freqA}x) berpengaruh membentuk "${codeB.name}" (${freqB}x) (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: codeA.id,
+          targetId: codeB.id,
+          relation: rel,
+          reason:
+            rel === 'causes'
+              ? `"${codeA.name}" (${freqA}x) menjadi pemicu langsung terhadap "${codeB.name}" (${freqB}x) (${evidenceNote}).`
+              : rel === 'supports'
+                ? `"${codeA.name}" (${freqA}x) memperkuat terwujudnya "${codeB.name}" (${freqB}x) (${evidenceNote}).`
+                : `"${codeA.name}" (${freqA}x) berpengaruh membentuk "${codeB.name}" (${freqB}x) (${evidenceNote}).`,
+          strength,
+          score: baseScore + 2.5,
+        });
       } else if (isOutcomeA && !isOutcomeB) {
         const rel: QualRelationType = isBarrierB || isCauseB ? 'causes' : isSupportB ? 'supports' : 'influences';
-        pushUnique(
-          codeB.id,
-          codeA.id,
-          rel,
-          rel === 'causes'
-            ? `"${codeB.name}" (${freqB}x) menjadi pemicu langsung terhadap "${codeA.name}" (${freqA}x) (${evidenceNote}).`
-            : rel === 'supports'
-              ? `"${codeB.name}" (${freqB}x) memperkuat terwujudnya "${codeA.name}" (${freqA}x) (${evidenceNote}).`
-              : `"${codeB.name}" (${freqB}x) berpengaruh membentuk "${codeA.name}" (${freqA}x) (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: codeB.id,
+          targetId: codeA.id,
+          relation: rel,
+          reason:
+            rel === 'causes'
+              ? `"${codeB.name}" (${freqB}x) menjadi pemicu langsung terhadap "${codeA.name}" (${freqA}x) (${evidenceNote}).`
+              : rel === 'supports'
+                ? `"${codeB.name}" (${freqB}x) memperkuat terwujudnya "${codeA.name}" (${freqA}x) (${evidenceNote}).`
+                : `"${codeB.name}" (${freqB}x) berpengaruh membentuk "${codeA.name}" (${freqA}x) (${evidenceNote}).`,
+          strength,
+          score: baseScore + 2.5,
+        });
       } else if (hasTensionComment) {
         const src = freqA >= freqB ? codeA : codeB;
         const tgt = freqA >= freqB ? codeB : codeA;
-        pushUnique(
-          src.id,
-          tgt.id,
-          'contradicts',
-          `Ditemukan ketegangan atau kontras makna antara "${src.name}" dan "${tgt.name}" pada ${evidenceNote}.`,
-          strength
-        );
+        candidates.push({
+          sourceId: src.id,
+          targetId: tgt.id,
+          relation: 'contradicts',
+          reason: `Ditemukan ketegangan atau kontras makna antara "${src.name}" dan "${tgt.name}" pada ${evidenceNote}.`,
+          strength,
+          score: baseScore + 2,
+        });
       } else if (isSupportA && isSupportB) {
         const src = freqA >= freqB ? codeA : codeB;
         const tgt = freqA >= freqB ? codeB : codeA;
-        pushUnique(
-          src.id,
-          tgt.id,
-          'supports',
-          `"${src.name}" dan "${tgt.name}" saling memperkuat sebagai faktor pendukung (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: src.id,
+          targetId: tgt.id,
+          relation: 'supports',
+          reason: `"${src.name}" dan "${tgt.name}" saling memperkuat sebagai faktor pendukung (${evidenceNote}).`,
+          strength,
+          score: baseScore + 1.5,
+        });
       } else if ((isBarrierA || isCauseA) && isBarrierB) {
         const src = isCauseA && !isCauseB ? codeA : freqA >= freqB ? codeA : codeB;
         const tgt = src.id === codeA.id ? codeB : codeA;
-        pushUnique(
-          src.id,
-          tgt.id,
-          'causes',
-          `Kendala "${src.name}" turut memicu atau memperberat "${tgt.name}" (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: src.id,
+          targetId: tgt.id,
+          relation: 'causes',
+          reason: `Kendala "${src.name}" turut memicu atau memperberat "${tgt.name}" (${evidenceNote}).`,
+          strength,
+          score: baseScore + 1.5,
+        });
       } else if (isCauseA && !isCauseB) {
-        pushUnique(
-          codeA.id,
-          codeB.id,
-          'causes',
-          `Faktor pemicu "${codeA.name}" berdampak langsung pada "${codeB.name}" (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: codeA.id,
+          targetId: codeB.id,
+          relation: 'causes',
+          reason: `Faktor pemicu "${codeA.name}" berdampak langsung pada "${codeB.name}" (${evidenceNote}).`,
+          strength,
+          score: baseScore + 1.5,
+        });
       } else if (isCauseB && !isCauseA) {
-        pushUnique(
-          codeB.id,
-          codeA.id,
-          'causes',
-          `Faktor pemicu "${codeB.name}" berdampak langsung pada "${codeA.name}" (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: codeB.id,
+          targetId: codeA.id,
+          relation: 'causes',
+          reason: `Faktor pemicu "${codeB.name}" berdampak langsung pada "${codeA.name}" (${evidenceNote}).`,
+          strength,
+          score: baseScore + 1.5,
+        });
       } else if (freqA !== freqB && Math.max(freqA, freqB) >= 2) {
         const dominant = freqA >= freqB ? codeA : codeB;
         const secondary = freqA >= freqB ? codeB : codeA;
@@ -1417,22 +1491,40 @@ export function inferLocalCodeRelations(
           : BARRIER_CUES.test(domText)
             ? 'causes'
             : 'influences';
-        pushUnique(
-          dominant.id,
-          secondary.id,
-          fallbackRel,
-          `"${dominant.name}" (${domFreq}x) berperan ${fallbackRel === 'supports' ? 'mendukung' : fallbackRel === 'causes' ? 'memicu' : 'membentuk'} dinamika "${secondary.name}" (${secFreq}x) (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: dominant.id,
+          targetId: secondary.id,
+          relation: fallbackRel,
+          reason: `"${dominant.name}" (${domFreq}x) berperan ${fallbackRel === 'supports' ? 'mendukung' : fallbackRel === 'causes' ? 'memicu' : 'membentuk'} dinamika "${secondary.name}" (${secFreq}x) (${evidenceNote}).`,
+          strength,
+          score: baseScore + 0.5,
+        });
       } else if (coCount > 0 || sharedDocs.length > 0) {
-        pushUnique(
-          codeA.id,
-          codeB.id,
-          'associated_with',
-          `"${codeA.name}" dan "${codeB.name}" muncul beriringan (${evidenceNote}).`,
-          strength
-        );
+        candidates.push({
+          sourceId: codeA.id,
+          targetId: codeB.id,
+          relation: 'associated_with',
+          reason: `"${codeA.name}" dan "${codeB.name}" muncul beriringan (${evidenceNote}).`,
+          strength,
+          score: baseScore,
+        });
       }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const degreeCount = new Map<string, number>();
+  let crossAdded = 0;
+
+  for (const cand of candidates) {
+    if (crossAdded >= maxCrossRelations) break;
+    const degSrc = degreeCount.get(cand.sourceId) ?? 0;
+    const degTgt = degreeCount.get(cand.targetId) ?? 0;
+    if (degSrc >= maxDegreePerCode || degTgt >= maxDegreePerCode) continue;
+    if (pushUnique(cand.sourceId, cand.targetId, cand.relation, cand.reason, cand.strength)) {
+      degreeCount.set(cand.sourceId, degSrc + 1);
+      degreeCount.set(cand.targetId, degTgt + 1);
+      crossAdded++;
     }
   }
 

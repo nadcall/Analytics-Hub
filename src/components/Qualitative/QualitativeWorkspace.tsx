@@ -33,6 +33,7 @@ import {
   Mic,
   GitBranch,
   LayoutGrid,
+  GraduationCap,
 } from 'lucide-react';
 import {
   Language,
@@ -256,6 +257,11 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const networkPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanningNetwork, setIsPanningNetwork] = useState(false);
   const [hiddenNetworkCodeIds, setHiddenNetworkCodeIds] = useState<string[]>([]);
+  const [pinnedNetworkCodeIds, setPinnedNetworkCodeIds] = useState<string[]>([]);
+  const [networkViewScope, setNetworkViewScope] = useState<'focused' | 'grounded' | 'all'>('focused');
+  const [networkTopicFilter, setNetworkTopicFilter] = useState<string>('');
+  const [networkSelectedDocIds, setNetworkSelectedDocIds] = useState<string[]>([]);
+  const [compactOvercrowdedNetwork, setCompactOvercrowdedNetwork] = useState<boolean>(true);
   const [connectingLine, setConnectingLine] = useState<{
     sourceCodeId: string;
     x: number;
@@ -338,12 +344,41 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [aiSuggestions, setAiSuggestions] = useState<GeminiSuggestion[]>([]);
   const [aiSynthesisText, setAiSynthesisText] = useState<string>('');
 
-  // AI Codebook Generator from study title + multiple keywords
+  // AI Codebook Generator from study title + multiple keywords + Jurusan & Jenjang
   const [aiStudyTitle, setAiStudyTitle] = useState<string>(projectName);
+  const [aiStudyProgram, setAiStudyProgram] = useState<string>(qualitative.studyProgram ?? '');
+  const [aiDegreeLevel, setAiDegreeLevel] = useState<'skripsi' | 'tesis' | 'disertasi'>(
+    qualitative.degreeLevel ?? 'skripsi'
+  );
   const [aiKeywords, setAiKeywords] = useState<string[]>([]);
   const [aiKeywordInput, setAiKeywordInput] = useState<string>('');
   const [aiResearchFocus, setAiResearchFocus] = useState<string>('');
   const [aiGeneratedGroups, setAiGeneratedGroups] = useState<GeneratedCodebookGroup[]>([]);
+
+  useEffect(() => {
+    setAiStudyProgram(qualitative.studyProgram ?? '');
+  }, [qualitative.studyProgram]);
+
+  useEffect(() => {
+    if (qualitative.degreeLevel) {
+      setAiDegreeLevel(qualitative.degreeLevel);
+    }
+  }, [qualitative.degreeLevel]);
+
+  const syncAcademicProfileToProject = (
+    nextProgram: string,
+    nextDegree: 'skripsi' | 'tesis' | 'disertasi'
+  ) => {
+    const cleanProdi = nextProgram.trim() || undefined;
+    if (qualitative.studyProgram === cleanProdi && qualitative.degreeLevel === nextDegree) {
+      return;
+    }
+    onUpdateQualitative({
+      ...qualitative,
+      studyProgram: cleanProdi,
+      degreeLevel: nextDegree,
+    });
+  };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const codebookInputRef = useRef<HTMLInputElement | null>(null);
@@ -945,15 +980,188 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     return nodes;
   }, [activeDoc, docQuotations, qualitative.codes, speakerClassCodes, focusedQuoteId]);
 
+  const hiddenNetworkSet = useMemo(() => new Set(hiddenNetworkCodeIds), [hiddenNetworkCodeIds]);
+  const pinnedNetworkSet = useMemo(() => new Set(pinnedNetworkCodeIds), [pinnedNetworkCodeIds]);
+
+  const networkFocusTokens = useMemo(() => {
+    const raw = networkTopicFilter.trim().toLowerCase();
+    if (!raw) return [];
+    const stop = new Set(['dan', 'yang', 'di', 'ke', 'dari', 'pada', 'untuk', 'atau', 'dengan', 'the', 'and', 'of']);
+    return raw
+      .split(/[,;\s]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && !stop.has(t));
+  }, [networkTopicFilter]);
+
+  const validNetworkSelectedDocIds = useMemo(() => {
+    const docIdSet = new Set(qualitative.documents.map((d) => d.id));
+    return networkSelectedDocIds.filter((id) => docIdSet.has(id));
+  }, [networkSelectedDocIds, qualitative.documents]);
+
+  const networkScopedQual = useMemo<QualitativeWorkspaceData>(() => {
+    if (validNetworkSelectedDocIds.length === 0) return qualitative;
+    const docSet = new Set(validNetworkSelectedDocIds);
+    const scopedDocs = qualitative.documents.filter((d) => docSet.has(d.id));
+    const scopedQuotes = qualitative.quotations.filter((q) => docSet.has(q.documentId));
+    const usedCodeIds = new Set<string>();
+    for (const q of scopedQuotes) {
+      for (const cid of q.codeIds) usedCodeIds.add(cid);
+    }
+    const scopedCodes = qualitative.codes.filter((c) => usedCodeIds.has(c.id));
+    return {
+      ...qualitative,
+      documents: scopedDocs,
+      quotations: scopedQuotes,
+      codes: scopedCodes,
+    };
+  }, [qualitative, validNetworkSelectedDocIds]);
+
+  const codeFreqMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const q of networkScopedQual.quotations) {
+      for (const cid of q.codeIds) {
+        map.set(cid, (map.get(cid) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [networkScopedQual.quotations]);
+
+  const networkParentThemeChips = useMemo(() => {
+    const parentsWithChildren = qualitative.codes.filter(
+      (c) => !c.parentId && qualitative.codes.some((ch) => ch.parentId === c.id)
+    );
+    const base = [
+      ...(qualitative.studyProgram ? [qualitative.studyProgram] : []),
+      ...(qualitative.researchAspects ?? []),
+      ...parentsWithChildren.map((p) => p.name),
+    ];
+    return Array.from(new Map(base.map((item) => [item.toLowerCase(), item])).values()).slice(0, 8);
+  }, [qualitative.codes, qualitative.studyProgram, qualitative.researchAspects]);
+
+  const { visibleNetworkCodes, visibleNetworkRelations } = useMemo(() => {
+    const codeById = new Map(qualitative.codes.map((c) => [c.id, c]));
+    const docScopedMode = validNetworkSelectedDocIds.length > 0;
+    const notHidden = qualitative.codes.filter((c) => !hiddenNetworkSet.has(c.id));
+    const docFilteredBase = docScopedMode
+      ? notHidden.filter(
+          (c) =>
+            (codeFreqMap.get(c.id) ?? 0) > 0 ||
+            pinnedNetworkSet.has(c.id) ||
+            networkViewScope === 'all'
+        )
+      : notHidden;
+    const eligibleIds = new Set(docFilteredBase.map((c) => c.id));
+
+    const matchesFocusToken = (c: QualCode): boolean => {
+      if (networkFocusTokens.length === 0) return false;
+      const parentName = c.parentId ? codeById.get(c.parentId)?.name ?? '' : '';
+      const hay = `${c.name} ${c.definition ?? ''} ${parentName}`.toLowerCase();
+      return networkFocusTokens.some((tok) => hay.includes(tok));
+    };
+
+    const activeRelsAll = qualitative.relations.filter(
+      (r) => eligibleIds.has(r.sourceCodeId) && eligibleIds.has(r.targetCodeId)
+    );
+
+    const strengthScore = (s?: 'high' | 'medium' | 'low') => (s === 'high' ? 6 : s === 'low' ? 1 : 3);
+    const scoreRelation = (r: QualCodeRelation) => {
+      const src = codeById.get(r.sourceCodeId);
+      const tgt = codeById.get(r.targetCodeId);
+      const manualBonus = r.id.startsWith('rel_manual_') ? 25 : 0;
+      const focusBonus =
+        (src && matchesFocusToken(src) ? 14 : 0) + (tgt && matchesFocusToken(tgt) ? 14 : 0);
+      const causalBonus = r.relation === 'is_part_of' ? 0 : 4;
+      const freqBonus =
+        Math.min(6, (codeFreqMap.get(r.sourceCodeId) ?? 0) + (codeFreqMap.get(r.targetCodeId) ?? 0));
+      return manualBonus + focusBonus + strengthScore(r.strength) + causalBonus + freqBonus;
+    };
+
+    let filteredRels = activeRelsAll;
+    if (networkFocusTokens.length > 0) {
+      const seedIds = new Set(docFilteredBase.filter(matchesFocusToken).map((c) => c.id));
+      filteredRels = activeRelsAll.filter(
+        (r) => seedIds.has(r.sourceCodeId) || seedIds.has(r.targetCodeId)
+      );
+    }
+
+    if (
+      compactOvercrowdedNetwork &&
+      networkViewScope === 'focused' &&
+      filteredRels.length > 14
+    ) {
+      filteredRels = [...filteredRels]
+        .sort((a, b) => scoreRelation(b) - scoreRelation(a))
+        .slice(0, 14);
+    }
+
+    const relEndpointIds = new Set<string>();
+    for (const r of filteredRels) {
+      relEndpointIds.add(r.sourceCodeId);
+      relEndpointIds.add(r.targetCodeId);
+    }
+
+    let finalCodes: QualCode[] = [];
+    if (networkFocusTokens.length > 0) {
+      const seedIds = new Set(docFilteredBase.filter(matchesFocusToken).map((c) => c.id));
+      finalCodes = docFilteredBase.filter(
+        (c) => seedIds.has(c.id) || relEndpointIds.has(c.id) || pinnedNetworkSet.has(c.id)
+      );
+    } else if (networkViewScope === 'focused') {
+      if (filteredRels.length > 0) {
+        finalCodes = docFilteredBase.filter(
+          (c) => relEndpointIds.has(c.id) || pinnedNetworkSet.has(c.id)
+        );
+      } else {
+        const grounded = docFilteredBase
+          .filter((c) => (codeFreqMap.get(c.id) ?? 0) > 0 || pinnedNetworkSet.has(c.id))
+          .sort((a, b) => (codeFreqMap.get(b.id) ?? 0) - (codeFreqMap.get(a.id) ?? 0));
+        if (grounded.length > 0) {
+          finalCodes = grounded.slice(0, 12);
+        } else {
+          finalCodes = docFilteredBase.slice(0, 12);
+        }
+      }
+    } else if (networkViewScope === 'grounded') {
+      finalCodes = docFilteredBase.filter(
+        (c) =>
+          (codeFreqMap.get(c.id) ?? 0) > 0 ||
+          relEndpointIds.has(c.id) ||
+          pinnedNetworkSet.has(c.id)
+      );
+    } else {
+      finalCodes = docFilteredBase;
+    }
+
+    const finalCodeIds = new Set(finalCodes.map((c) => c.id));
+    const finalRels = filteredRels.filter(
+      (r) => finalCodeIds.has(r.sourceCodeId) && finalCodeIds.has(r.targetCodeId)
+    );
+
+    return {
+      visibleNetworkCodes: finalCodes,
+      visibleNetworkRelations: finalRels,
+    };
+  }, [
+    qualitative.codes,
+    qualitative.relations,
+    validNetworkSelectedDocIds.length,
+    hiddenNetworkSet,
+    pinnedNetworkSet,
+    networkFocusTokens,
+    networkViewScope,
+    compactOvercrowdedNetwork,
+    codeFreqMap,
+  ]);
+
   // Network positions helper (relation-aware spacious default + zoom/pan coordinate helpers)
   const fallbackAutoPositions = useMemo(
     () =>
       computeAutoNetworkLayout(
-        qualitative.codes,
-        qualitative.relations,
+        visibleNetworkCodes.length > 0 ? visibleNetworkCodes : qualitative.codes,
+        visibleNetworkRelations.length > 0 ? visibleNetworkRelations : qualitative.relations,
         NETWORK_LAYOUT_BOUNDS
       ),
-    [qualitative.codes, qualitative.relations]
+    [visibleNetworkCodes, visibleNetworkRelations, qualitative.codes, qualitative.relations]
   );
 
   const nodePositions = useMemo(() => {
@@ -970,12 +1178,6 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     });
     return out;
   }, [qualitative.codes, qualitative.nodePositions, fallbackAutoPositions]);
-
-  const hiddenNetworkSet = useMemo(() => new Set(hiddenNetworkCodeIds), [hiddenNetworkCodeIds]);
-  const visibleNetworkCodes = useMemo(
-    () => qualitative.codes.filter((c) => !hiddenNetworkSet.has(c.id)),
-    [qualitative.codes, hiddenNetworkSet]
-  );
 
   const clientToSvgCoords = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
@@ -1045,6 +1247,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
 
   const handleRemoveBoxFromNetwork = (codeId: string, codeName?: string) => {
     setHiddenNetworkCodeIds((prev) => (prev.includes(codeId) ? prev : [...prev, codeId]));
+    setPinnedNetworkCodeIds((prev) => prev.filter((id) => id !== codeId));
     setSelectedNetworkCodeId((prev) => (prev === codeId ? null : prev));
     setSelectedRelationId(null);
     if (codeName) {
@@ -1134,6 +1337,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     const y = Math.round(Math.max(-220, Math.min(NETWORK_CANVAS_H + 220, world.y)));
 
     setHiddenNetworkCodeIds((prev) => prev.filter((id) => id !== codeId));
+    setPinnedNetworkCodeIds((prev) => (prev.includes(codeId) ? prev : [...prev, codeId]));
     onUpdateQualitative({
       ...qualitative,
       nodePositions: {
@@ -1400,7 +1604,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         setAiKeywordInput('');
       }
 
-      const quotesSummary = qualitative.quotations
+      const quoteSourceForSummary =
+        action === 'build_network' ? networkScopedQual.quotations : qualitative.quotations;
+      const quotesSummary = quoteSourceForSummary
         .map((q) => {
           const docTitle = qualitative.documents.find((d) => d.id === q.documentId)?.title ?? 'Dokumen';
           const codes = q.codeIds
@@ -1434,6 +1640,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               totalChunks: chunks.length,
               existingCodes: Array.from(knownCodes),
               codebookDetails: details,
+              studyProgram: aiStudyProgram.trim() || qualitative.studyProgram || undefined,
+              degreeLevel: aiDegreeLevel,
             },
             userGeminiKey
           )) as {
@@ -1505,21 +1713,58 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               .join('\n')
           : '';
 
+      const focusedNetworkCodes =
+        action === 'build_network'
+          ? (() => {
+              const sourcePool =
+                validNetworkSelectedDocIds.length > 0 && networkScopedQual.codes.length >= 2
+                  ? networkScopedQual.codes
+                  : qualitative.codes;
+              const filtered = sourcePool.filter((c) => {
+                if (networkFocusTokens.length > 0) {
+                  const pName = c.parentId
+                    ? qualitative.codes.find((p) => p.id === c.parentId)?.name ?? ''
+                    : '';
+                  const hay = `${c.name} ${c.definition ?? ''} ${pName}`.toLowerCase();
+                  if (networkFocusTokens.some((tok) => hay.includes(tok))) return true;
+                }
+                return (codeFreqMap.get(c.id) ?? 0) > 0;
+              });
+              return (filtered.length >= 2 ? filtered : sourcePool).slice(0, 24);
+            })()
+          : qualitative.codes;
+
+      const selectedDocNames =
+        validNetworkSelectedDocIds.length > 0
+          ? networkScopedQual.documents.map((d) => d.title).join(', ')
+          : '';
+
+      const combinedFocusPrompt = [
+        selectedDocNames ? `Dokumen pilihan Network: ${selectedDocNames}` : '',
+        networkTopicFilter.trim() ? `Fokus topik Network: ${networkTopicFilter.trim()}` : '',
+        aiResearchFocus.trim(),
+      ]
+        .filter(Boolean)
+        .join(' — ');
+
       const data = (await invokeQualitativeGemini(
         {
           action,
           transcriptText: activeDoc?.content ?? '',
           documentTitle: activeDoc?.title ?? '',
-          existingCodes: qualitative.codes.map((c) => c.name),
+          existingCodes: focusedNetworkCodes.map((c) => c.name),
           codebookDetails:
-            action === 'build_network' ? buildCodebookDetails(qualitative.codes) : undefined,
+            action === 'build_network' ? buildCodebookDetails(focusedNetworkCodes) : undefined,
           codeStatsSummary:
-            action === 'build_network' ? buildCodeStatsSummaryForAi(qualitative) : undefined,
+            action === 'build_network' ? buildCodeStatsSummaryForAi(networkScopedQual) : undefined,
           documentGroupsSummary:
             action === 'build_network' && docGroupsSummary ? docGroupsSummary : undefined,
           quotationsSummary: quotesSummary,
           studyTitle: aiStudyTitle.trim() || (action === 'generate_codebook' ? '' : projectName),
-          researchFocus: aiResearchFocus.trim(),
+          studyProgram: aiStudyProgram.trim() || qualitative.studyProgram || undefined,
+          degreeLevel: aiDegreeLevel,
+          researchAspects: qualitative.researchAspects,
+          researchFocus: combinedFocusPrompt,
           keywords: mergedKeywords,
         },
         userGeminiKey
@@ -1611,9 +1856,10 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           strength?: string;
           rationale?: string;
         }[] = data.relations ?? [];
-        const nextRels = [...qualitative.relations];
+        // Keep user manual links and replace previous overcrowded AI/auto links cleanly
+        const nextRels = qualitative.relations.filter((r) => r.id.startsWith('rel_manual_'));
         let added = 0;
-        for (const r of aiRels) {
+        for (const r of aiRels.slice(0, 12)) {
           const src = matchCodebookEntry(r.sourceCodeName ?? '', qualitative.codes);
           const tgt = matchCodebookEntry(r.targetCodeName ?? '', qualitative.codes);
           if (!src || !tgt || src.id === tgt.id) continue;
@@ -1644,25 +1890,34 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             };
           }
         }
+        const linkedIds = new Set<string>();
+        for (const nr of nextRels) {
+          linkedIds.add(nr.sourceCodeId);
+          linkedIds.add(nr.targetCodeId);
+        }
+        const connectedNodes = qualitative.codes.filter((c) => linkedIds.has(c.id));
         const autoLayout = computeAutoNetworkLayout(
-          qualitative.codes,
+          connectedNodes.length > 0 ? connectedNodes : qualitative.codes,
           nextRels,
           NETWORK_LAYOUT_BOUNDS
         );
         setHiddenNetworkCodeIds([]);
+        setPinnedNetworkCodeIds([]);
+        setNetworkViewScope('focused');
+        setCompactOvercrowdedNetwork(true);
         setNetworkZoom(1);
         setNetworkPan({ x: 0, y: 0 });
         onUpdateQualitative({
           ...qualitative,
           relations: nextRels,
-          nodePositions: autoLayout,
+          nodePositions: { ...(qualitative.nodePositions ?? {}), ...autoLayout },
         });
         setSelectedRelationId(nextRels[nextRels.length - 1]?.id ?? null);
         setActiveTab('network');
         setStatusMessage(
           lang === 'id'
-            ? `Network View logis disusun rapi (${added} relasi baru dengan ragam tipe logika dari AI).`
-            : `Network updated cleanly with AI logic (${added} new relations).`
+            ? `Network View difokuskan (${connectedNodes.length} kode inti, ${added} relasi terstruktur yang relevan).`
+            : `Focused Network built (${connectedNodes.length} core codes, ${added} key relations).`
         );
       }
     } catch (err) {
@@ -1704,6 +1959,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               chunkIndex: cIdx,
               totalChunks: chunks.length,
               existingCodes: Array.from(knownCodeNames),
+              studyProgram: aiStudyProgram.trim() || qualitative.studyProgram || undefined,
+              degreeLevel: aiDegreeLevel,
             },
             userGeminiKey
           )) as {
@@ -1776,6 +2033,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               totalChunks: chunks.length,
               existingCodes: codeNames,
               codebookDetails: details,
+              studyProgram: aiStudyProgram.trim() || qualitative.studyProgram || undefined,
+              degreeLevel: aiDegreeLevel,
             },
             userGeminiKey
           )) as {
@@ -1861,7 +2120,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       }
     });
 
-    onUpdateQualitative({ ...qualitative, codes: nextCodes });
+    onUpdateQualitative({
+      ...qualitative,
+      codes: nextCodes,
+      studyProgram: aiStudyProgram.trim() || qualitative.studyProgram,
+      degreeLevel: aiDegreeLevel,
+    });
     setAiGeneratedGroups([]);
     setShowAiCodebookModal(false);
     setStatusMessage(
@@ -3350,13 +3614,18 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       onClick={() => {
                         setHiddenNetworkCodeIds([]);
                         handleResetNetworkViewport();
+                        const targetCodes =
+                          visibleNetworkCodes.length > 0 ? visibleNetworkCodes : qualitative.codes;
+                        const targetRels =
+                          visibleNetworkRelations.length > 0
+                            ? visibleNetworkRelations
+                            : qualitative.relations;
                         onUpdateQualitative({
                           ...qualitative,
-                          nodePositions: computeAutoNetworkLayout(
-                            qualitative.codes,
-                            qualitative.relations,
-                            NETWORK_LAYOUT_BOUNDS
-                          ),
+                          nodePositions: {
+                            ...(qualitative.nodePositions ?? {}),
+                            ...computeAutoNetworkLayout(targetCodes, targetRels, NETWORK_LAYOUT_BOUNDS),
+                          },
                         });
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
@@ -3369,31 +3638,66 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       type="button"
                       disabled={qualitative.codes.length < 2}
                       onClick={() => {
-                        const res = inferLocalCodeRelations(qualitative);
+                        const sourceQual =
+                          validNetworkSelectedDocIds.length > 0 ? networkScopedQual : qualitative;
+                        const res = inferLocalCodeRelations(sourceQual, {
+                          focusTerms: networkFocusTokens,
+                          maxCrossRelations: 10,
+                          maxDegreePerCode: 3,
+                          replaceAutoRelations: true,
+                        });
+                        const mergedRelations =
+                          validNetworkSelectedDocIds.length > 0
+                            ? [
+                                ...qualitative.relations.filter((r) => !r.id.startsWith('rel_auto_')),
+                                ...res.relations.filter(
+                                  (r) =>
+                                    !qualitative.relations.some(
+                                      (ex) =>
+                                        !ex.id.startsWith('rel_auto_') &&
+                                        ex.sourceCodeId === r.sourceCodeId &&
+                                        ex.targetCodeId === r.targetCodeId &&
+                                        ex.relation === r.relation
+                                    )
+                                ),
+                              ]
+                            : res.relations;
+                        const linked = new Set<string>();
+                        res.relations.forEach((r) => {
+                          linked.add(r.sourceCodeId);
+                          linked.add(r.targetCodeId);
+                        });
+                        const focusNodes = sourceQual.codes.filter((c) => linked.has(c.id));
                         setHiddenNetworkCodeIds([]);
+                        setPinnedNetworkCodeIds([]);
+                        setNetworkViewScope('focused');
+                        setCompactOvercrowdedNetwork(true);
                         handleResetNetworkViewport();
                         onUpdateQualitative({
                           ...qualitative,
-                          relations: res.relations,
-                          nodePositions: computeAutoNetworkLayout(
-                            qualitative.codes,
-                            res.relations,
-                            NETWORK_LAYOUT_BOUNDS
-                          ),
+                          relations: mergedRelations,
+                          nodePositions: {
+                            ...(qualitative.nodePositions ?? {}),
+                            ...computeAutoNetworkLayout(
+                              focusNodes.length > 0 ? focusNodes : sourceQual.codes,
+                              res.relations,
+                              NETWORK_LAYOUT_BOUNDS
+                            ),
+                          },
                         });
                         if (res.relations.length > 0) {
                           setSelectedRelationId(res.relations[res.relations.length - 1].id);
                         }
                         setStatusMessage(
                           lang === 'id'
-                            ? `Auto-network logis menambahkan ${res.addedCount} relasi terstruktur dan merapikan peta.`
-                            : `Local logic network added ${res.addedCount} relations.`
+                            ? `Auto-network fokus${validNetworkSelectedDocIds.length > 0 ? ` (${validNetworkSelectedDocIds.length} dokumen pilihan)` : ''} menampilkan ${focusNodes.length} kode relevan & ${res.relations.length} relasi inti.`
+                            : `Focused local network built with ${res.relations.length} core relations.`
                         );
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-40 whitespace-nowrap"
                     >
                       <Network className="w-3.5 h-3.5" />
-                      <span>Auto-Hubungkan Logis</span>
+                      <span>Auto-Hubungkan Fokus</span>
                     </button>
 
                     <button
@@ -3429,7 +3733,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         onClick={() => setHiddenNetworkCodeIds([])}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-teal-300 dark:border-teal-800 text-[#0F766E] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 whitespace-nowrap"
                       >
-                        <span>Tampilkan Semua ({qualitative.codes.length})</span>
+                        <span>Reset Sembunyi ({hiddenNetworkCodeIds.length})</span>
                       </button>
                     ) : (
                       qualitative.codes.length > 0 && (
@@ -3438,6 +3742,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           onClick={() => {
                             setSelectedNetworkCodeId(null);
                             setSelectedRelationId(null);
+                            setPinnedNetworkCodeIds([]);
                             setHiddenNetworkCodeIds(qualitative.codes.map((c) => c.id));
                           }}
                           title="Kosongkan kanvas agar bisa seret & lepas code dari Codebook satu per satu"
@@ -3450,6 +3755,168 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     )}
                   </div>
                 </div>
+
+                {/* Network Relevance & Focus Filter Bar */}
+                {qualitative.codes.length > 0 && (
+                  <div
+                    data-testid="network-focus-bar"
+                    className="pt-3 border-t border-stone-100 dark:border-slate-800 flex flex-wrap items-center gap-2.5 text-xs"
+                  >
+                    <div className="inline-flex rounded-lg border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-950 p-0.5">
+                      {(
+                        [
+                          { id: 'focused', label: `Fokus Relasi (${visibleNetworkCodes.length})` },
+                          { id: 'grounded', label: 'Kode Terpakai' },
+                          { id: 'all', label: `Semua (${qualitative.codes.length})` },
+                        ] as const
+                      ).map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          data-testid={`network-scope-${mode.id}`}
+                          onClick={() => setNetworkViewScope(mode.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            networkViewScope === mode.id
+                              ? 'bg-[#0F766E] text-white'
+                              : 'text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative flex-1 min-w-[210px] max-w-sm">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        data-testid="network-topic-filter"
+                        value={networkTopicFilter}
+                        onChange={(e) => setNetworkTopicFilter(e.target.value)}
+                        placeholder="Filter topik yang diteliti (mis. psikologi, stres, kader)..."
+                        className="w-full rounded-lg border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 pl-8 pr-7 py-1.5 text-xs focus:outline-none focus:border-[#0F766E]"
+                      />
+                      {networkTopicFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setNetworkTopicFilter('')}
+                          aria-label="Hapus filter topik network"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {qualitative.relations.length > 14 && networkViewScope === 'focused' && (
+                      <button
+                        type="button"
+                        data-testid="toggle-compact-network"
+                        onClick={() => setCompactOvercrowdedNetwork((v) => !v)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                          compactOvercrowdedNetwork
+                            ? 'border-teal-300 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300'
+                            : 'border-stone-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {compactOvercrowdedNetwork
+                          ? `Ringkas: ${visibleNetworkRelations.length}/${qualitative.relations.length} relasi inti`
+                          : `Tampilkan Semua (${qualitative.relations.length} relasi)`}
+                      </button>
+                    )}
+
+                    {networkParentThemeChips.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 w-full">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Saring cepat tema/aspek:
+                        </span>
+                        {networkParentThemeChips.map((chip) => {
+                          const isActive =
+                            networkTopicFilter.trim().toLowerCase() === chip.toLowerCase();
+                          return (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => setNetworkTopicFilter(isActive ? '' : chip)}
+                              className={`px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                isActive
+                                  ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                                  : 'border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-teal-400'
+                              }`}
+                            >
+                              {chip}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {qualitative.documents.length > 0 && (
+                      <div
+                        data-testid="network-doc-selector"
+                        className="flex flex-wrap items-center gap-1.5 w-full pt-1.5 border-t border-stone-100/80 dark:border-slate-800/80"
+                      >
+                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          Pilih Dokumen Network:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNetworkSelectedDocIds([])}
+                          className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                            validNetworkSelectedDocIds.length === 0
+                              ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                              : 'border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-teal-400'
+                          }`}
+                        >
+                          Semua ({qualitative.documents.length})
+                        </button>
+                        {activeDoc && qualitative.documents.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setNetworkSelectedDocIds([activeDoc.id])}
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                              validNetworkSelectedDocIds.length === 1 &&
+                              validNetworkSelectedDocIds[0] === activeDoc.id
+                                ? 'border-amber-500 bg-amber-500 text-slate-950'
+                                : 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:border-amber-400'
+                            }`}
+                          >
+                            Dokumen Aktif Saja
+                          </button>
+                        )}
+                        {qualitative.documents.map((doc) => {
+                          const isChecked = validNetworkSelectedDocIds.includes(doc.id);
+                          const qCount = qualitative.quotations.filter(
+                            (q) => q.documentId === doc.id
+                          ).length;
+                          return (
+                            <button
+                              key={doc.id}
+                              type="button"
+                              data-testid={`network-doc-chip-${doc.id}`}
+                              onClick={() =>
+                                setNetworkSelectedDocIds((prev) =>
+                                  prev.includes(doc.id)
+                                    ? prev.filter((id) => id !== doc.id)
+                                    : [...prev, doc.id]
+                                )
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                isChecked
+                                  ? 'border-[#0F766E] bg-teal-50 dark:bg-teal-950/50 text-[#0F766E] dark:text-teal-300 font-semibold'
+                                  : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-teal-400'
+                              }`}
+                            >
+                              <FileText className="w-3 h-3 shrink-0" />
+                              <span className="max-w-[140px] truncate">{doc.title}</span>
+                              <span className="text-[10px] opacity-70 tabular-nums">({qCount})</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <AnimatePresence>
                   {showManualRelForm && (
@@ -3693,7 +4160,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                             return { x: from.x + vx * t, y: from.y + vy * t };
                           };
 
-                          const edgeData = qualitative.relations
+                          const edgeData = visibleNetworkRelations
                             .filter(
                               (rel) =>
                                 visibleSet.has(rel.sourceCodeId) &&
@@ -3856,27 +4323,27 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         {/* Concept Cards with Small Square Handle Above Selected Box */}
                         {(() => {
                           const maxFreq = Math.max(1, ...codeFreqs.map((f) => f.count));
-                          const selectedRel = qualitative.relations.find((r) => r.id === selectedRelationId);
-                          return visibleNetworkCodes.map((c) => {
-                            const pos = nodePositions[c.id];
-                            const freq = qualitative.quotations.filter((q) => q.codeIds.includes(c.id)).length;
-                            const isParent = !c.parentId;
-                            const isHub = freq >= 2 && freq >= maxFreq * 0.65;
-                            const isSelected = selectedNetworkCodeId === c.id;
-                            const isConnectTarget = hoveredConnectTargetId === c.id;
-                            const isEndpointOfRel =
-                              selectedRel &&
-                              (selectedRel.sourceCodeId === c.id || selectedRel.targetCodeId === c.id);
-                            const isNeighbor = selectedRel
-                              ? isEndpointOfRel
-                              : !selectedNetworkCodeId ||
-                                isSelected ||
-                                Boolean(connectingLine) ||
-                                qualitative.relations.some(
-                                  (r) =>
-                                    (r.sourceCodeId === selectedNetworkCodeId && r.targetCodeId === c.id) ||
-                                    (r.targetCodeId === selectedNetworkCodeId && r.sourceCodeId === c.id)
-                                );
+                            const selectedRel = visibleNetworkRelations.find((r) => r.id === selectedRelationId);
+                            return visibleNetworkCodes.map((c) => {
+                              const pos = nodePositions[c.id];
+                              const freq = codeFreqMap.get(c.id) ?? 0;
+                              const isParent = !c.parentId;
+                              const isHub = freq >= 2 && freq >= maxFreq * 0.65;
+                              const isSelected = selectedNetworkCodeId === c.id;
+                              const isConnectTarget = hoveredConnectTargetId === c.id;
+                              const isEndpointOfRel =
+                                selectedRel &&
+                                (selectedRel.sourceCodeId === c.id || selectedRel.targetCodeId === c.id);
+                              const isNeighbor = selectedRel
+                                ? isEndpointOfRel
+                                : !selectedNetworkCodeId ||
+                                  isSelected ||
+                                  Boolean(connectingLine) ||
+                                  visibleNetworkRelations.some(
+                                    (r) =>
+                                      (r.sourceCodeId === selectedNetworkCodeId && r.targetCodeId === c.id) ||
+                                      (r.targetCodeId === selectedNetworkCodeId && r.sourceCodeId === c.id)
+                                  );
 
                             return (
                               <g
@@ -6552,6 +7019,43 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 </p>
               </div>
 
+              {/* Konteks Jurusan & Jenjang Kuliah untuk Klasifikasi AI */}
+              <div className="rounded-lg border border-stone-200 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-950/60 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    <GraduationCap className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+                    <span>Klasifikasi Jurusan &amp; Jenjang</span>
+                  </span>
+                  <div className="inline-flex rounded border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                    {(['skripsi', 'tesis', 'disertasi'] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => {
+                          setAiDegreeLevel(lvl);
+                          syncAcademicProfileToProject(aiStudyProgram, lvl);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase transition-colors ${
+                          aiDegreeLevel === lvl
+                            ? 'bg-[#0F766E] text-white'
+                            : 'text-slate-500 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {lvl === 'skripsi' ? 'S1' : lvl === 'tesis' ? 'S2' : 'S3'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={aiStudyProgram}
+                  onChange={(e) => setAiStudyProgram(e.target.value)}
+                  onBlur={() => syncAcademicProfileToProject(aiStudyProgram, aiDegreeLevel)}
+                  placeholder="Jurusan/Prodi (mis. Psikologi, Komunikasi, Kesmas)"
+                  className="w-full rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] focus:outline-none focus:border-[#0F766E]"
+                />
+              </div>
+
               <div className="space-y-2">
                 {qualitative.codes.length > 0 && (
                   <div className="rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/50 dark:bg-teal-950/25 p-2.5 space-y-2">
@@ -6994,6 +7498,84 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             )}
 
             <div className="space-y-3 text-xs">
+              <div className="rounded-lg border border-teal-200/80 dark:border-teal-900/70 bg-teal-50/40 dark:bg-teal-950/20 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="ai-codebook-prodi-input"
+                    className="inline-flex items-center gap-1.5 font-bold text-[#0F766E] dark:text-teal-300"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    <span>Jurusan / Program Studi &amp; Jenjang Kuliah</span>
+                  </label>
+                  <div className="inline-flex rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-0.5">
+                    {(
+                      [
+                        { id: 'skripsi', label: 'S1 · Skripsi' },
+                        { id: 'tesis', label: 'S2 · Tesis' },
+                        { id: 'disertasi', label: 'S3 · Disertasi' },
+                      ] as const
+                    ).map((lvl) => (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        data-testid={`ai-codebook-degree-${lvl.id}`}
+                        onClick={() => {
+                          setAiDegreeLevel(lvl.id);
+                          syncAcademicProfileToProject(aiStudyProgram, lvl.id);
+                        }}
+                        className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          aiDegreeLevel === lvl.id
+                            ? 'bg-[#0F766E] text-white'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {lvl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <input
+                  id="ai-codebook-prodi-input"
+                  data-testid="ai-codebook-prodi-input"
+                  type="text"
+                  value={aiStudyProgram}
+                  onChange={(e) => setAiStudyProgram(e.target.value)}
+                  onBlur={() => syncAcademicProfileToProject(aiStudyProgram, aiDegreeLevel)}
+                  placeholder="Contoh: Psikologi, Ilmu Komunikasi, Kesehatan Masyarakat, Pendidikan, Manajemen..."
+                  className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                />
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Pilih cepat:</span>
+                  {['Psikologi', 'Ilmu Komunikasi', 'Kesehatan Masyarakat', 'Pendidikan', 'Manajemen'].map(
+                    (prodi) => {
+                      const active = aiStudyProgram.trim().toLowerCase() === prodi.toLowerCase();
+                      return (
+                        <button
+                          key={prodi}
+                          type="button"
+                          onClick={() => {
+                            setAiStudyProgram(prodi);
+                            syncAcademicProfileToProject(prodi, aiDegreeLevel);
+                          }}
+                          className={`px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                              : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-teal-400'
+                          }`}
+                        >
+                          {prodi}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  AI akan mengklasifikasikan konstruk, istilah teori, dan tema codebook sesuai bidang ilmu &amp; kedalaman jenjang yang dipilih (mis. <em>Psikologi</em> mengelompokkan aspek afektif, kognitif, koping, efikasi, dan perilaku).
+                </p>
+              </div>
+
               <div>
                 <label className="block font-medium mb-1">Judul Penelitian</label>
                 <input
@@ -7096,9 +7678,15 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   type="button"
                   disabled={
                     aiLoading ||
-                    (!aiStudyTitle.trim() && aiKeywords.length === 0 && !aiKeywordInput.trim())
+                    (!aiStudyTitle.trim() &&
+                      !aiStudyProgram.trim() &&
+                      aiKeywords.length === 0 &&
+                      !aiKeywordInput.trim())
                   }
-                  onClick={() => callGeminiQualitative('generate_codebook')}
+                  onClick={() => {
+                    syncAcademicProfileToProject(aiStudyProgram, aiDegreeLevel);
+                    void callGeminiQualitative('generate_codebook');
+                  }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] disabled:opacity-40"
                 >
                   <Wand2 className="w-3.5 h-3.5" />

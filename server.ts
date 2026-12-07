@@ -13,7 +13,25 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+
+function extractGroundingSources(
+  response: { candidates?: Array<{ groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> }
+): { title: string; uri: string }[] {
+  const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const out: { title: string; uri: string }[] = [];
+  for (const ch of chunks) {
+    const uri = ch?.web?.uri?.trim();
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    out.push({
+      title: ch.web?.title?.trim() || uri,
+      uri,
+    });
+  }
+  return out.slice(0, 8);
+}
 
 async function createApp() {
   const app = express();
@@ -56,7 +74,7 @@ async function createApp() {
         apiKey,
         httpOptions: {
           headers: {
-            'User-Agent': 'nothink-by-nad',
+            'User-Agent': 'aistudio-build',
           },
         },
       });
@@ -67,47 +85,67 @@ async function createApp() {
         payload.action === 'suggest_codes' ||
         payload.action === 'build_network' ||
         payload.action === 'write_full_report';
-      for (const model of MODEL_CANDIDATES) {
-        try {
-          const isGemini4 = model.startsWith('gemini-4');
-          const response = await ai.models.generateContent({
-            model,
-            contents,
-            config: {
-              systemInstruction,
-              ...(isGemini4
-                ? {
-                    thinkingConfig: {
-                      thinkingLevel: needsMediumThinking
-                        ? ThinkingLevel.MEDIUM
-                        : ThinkingLevel.LOW,
-                    },
-                  }
-                : {}),
-              ...(responseSchema
-                ? {
-                    responseMimeType: 'application/json',
-                    responseSchema,
-                  }
-                : {}),
-            },
-          });
+      const useSearchGrounding =
+        payload.action === 'write_full_report' &&
+        payload.includeRecentResearch !== false &&
+        !responseSchema;
 
-          if (resultField) {
-            res.json({ [resultField]: response.text ?? '' });
+      for (const model of MODEL_CANDIDATES) {
+        for (const attemptWithSearch of useSearchGrounding ? [true, false] : [false]) {
+          try {
+            const isGemini4 = model.startsWith('gemini-4');
+            const response = await ai.models.generateContent({
+              model,
+              contents,
+              config: {
+                systemInstruction,
+                ...(isGemini4
+                  ? {
+                      thinkingConfig: {
+                        thinkingLevel: needsMediumThinking
+                          ? ThinkingLevel.MEDIUM
+                          : ThinkingLevel.LOW,
+                      },
+                    }
+                  : {}),
+                ...(attemptWithSearch ? { tools: [{ googleSearch: {} }] } : {}),
+                ...(responseSchema
+                  ? {
+                      responseMimeType: 'application/json',
+                      responseSchema,
+                    }
+                  : {}),
+              },
+            });
+
+            if (resultField) {
+              const groundingSources = attemptWithSearch
+                ? extractGroundingSources(response)
+                : [];
+              res.json({
+                [resultField]: response.text ?? '',
+                ...(groundingSources.length > 0 ? { groundingSources } : {}),
+              });
+              return;
+            }
+            const parsed = safeParseAiJson(response.text, emptyJsonFallback ?? {});
+            res.json(parsed);
             return;
-          }
-          const parsed = safeParseAiJson(response.text, emptyJsonFallback ?? {});
-          res.json(parsed);
-          return;
-        } catch (err) {
-          lastErr = err;
-          const rawMsg = err instanceof Error ? err.message : String(err);
-          const canRetryNextModel =
-            err instanceof SyntaxError ||
-            /503|unavailable|high demand|not found|404|model|unterminated/i.test(rawMsg);
-          if (!canRetryNextModel) {
-            throw err;
+          } catch (err) {
+            lastErr = err;
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            const isSearchUnsupported =
+              attemptWithSearch && /tool|search|grounding|unsupported|400/i.test(rawMsg);
+            if (isSearchUnsupported) {
+              continue;
+            }
+            const canRetryNextModel =
+              err instanceof SyntaxError ||
+              /503|unavailable|high demand|not found|404|model|unterminated/i.test(rawMsg);
+            if (!canRetryNextModel) {
+              throw err;
+            }
+            break;
           }
         }
       }

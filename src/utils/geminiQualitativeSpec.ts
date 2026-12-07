@@ -39,6 +39,7 @@ export interface QualitativeAiPayload {
   relationsSummary?: string;
   memosSummary?: string;
   quantAnalysesSummary?: string;
+  includeRecentResearch?: boolean;
 }
 
 /**
@@ -122,6 +123,7 @@ export function buildQualitativeGeminiRequest(
     relationsSummary,
     memosSummary,
     quantAnalysesSummary,
+    includeRecentResearch,
   } = payload;
 
   if (action === 'build_network') {
@@ -138,10 +140,17 @@ export function buildQualitativeGeminiRequest(
             .join('\n')
         : existingCodes.map((c, i) => `${i + 1}. ${c}`).join('\n');
 
+    const cleanAspects = Array.isArray(researchAspects)
+      ? researchAspects.map((a) => String(a).trim()).filter(Boolean)
+      : [];
+
     return {
       request: {
         contents: [
           studyTitle?.trim() ? `Judul Penelitian: "${studyTitle.trim()}"` : '',
+          studyProgram?.trim() ? `Program Studi / Disiplin Ilmu: ${studyProgram.trim()}` : '',
+          researchFocus?.trim() ? `Fokus / Pertanyaan Penelitian Utama: ${researchFocus.trim()}` : '',
+          cleanAspects.length > 0 ? `Aspek yang Diteliti: ${cleanAspects.join(', ')}` : '',
           `Daftar Kode dalam Codebook:\n${codebookFormatted}`,
           codeStatsSummary?.trim()
             ? `Statistik Frekuensi (Groundedness) & Co-occurrence Kode:\n${codeStatsSummary.slice(0, 8000)}`
@@ -152,25 +161,26 @@ export function buildQualitativeGeminiRequest(
           quotationsSummary?.trim()
             ? `Ringkasan Kutipan Terkode:\n${quotationsSummary.slice(0, 14000)}`
             : '',
-          `ATURAN LOGIKA PENYUSUNAN NETWORK KONSEPTUAL:
-1. Perhatikan frekuensi kemunculan kode, definisi Codebook, hierarki induk-anak, dan pola co-occurrence serta isi kutipan. Akar penyebab/pemicu mengarah ke dampak; faktor pendukung meringankan hambatan atau memperkuat hasil.
-2. Pilih jenis "relation" yang paling tepat & BERVARIASI secara logika riset dari tepat 7 nilai enum berikut:
+          `ATURAN LOGIKA & PENYARINGAN FOKUS NETWORK KONSEPTUAL:
+1. SARING KODE RELEVAN SAJA: Hubungkan HANYA kode-kode yang benar-benar berkaitan langsung dengan judul, fokus/aspek yang diteliti, dan memiliki bukti kutipan/frekuensi kuat. JANGAN memaksakan kode yang kurang relevan atau terpisah dari fokus penelitian masuk ke jaringan!
+2. Perhatikan frekuensi kemunculan kode, definisi Codebook, dan pola co-occurrence serta isi kutipan. Akar penyebab/pemicu mengarah ke dampak; faktor pendukung meringankan hambatan atau memperkuat hasil.
+3. Pilih jenis "relation" yang paling tepat & BERVARIASI secara logika riset dari tepat 7 nilai enum berikut:
    - "causes" = pemicu/penyebab yang berdampak langsung terjadinya target (mis. jarak jauh causes keterlambatan)
    - "mitigates" = solusi/dukungan yang meringankan atau meredam hambatan target (mis. bantuan kader mitigates beban biaya)
    - "supports" = faktor positif yang memperkuat/mendorong target (mis. kepercayaan warga supports kepatuhan)
    - "contradicts" = menghambat, melemahkan, atau bertentangan secara makna dengan target (mis. stigma contradicts partisipasi)
-   - "is_part_of" = sub-tema yang merupakan bagian dari kategori induk target
+   - "is_part_of" = sub-tema yang merupakan bagian dari kategori induk target (gunakan hemat hanya bila sangat inti!)
    - "associated_with" = muncul beriringan / berkorelasi tanpa arah kausal sepihak
    - "influences" = berpengaruh membentuk dinamika target secara umum (HANYA pakai bila 6 tipe spesifik di atas kurang tepat!)
-3. DILARANG KERAS memakai "influences" untuk semua relasi! Analisis perbedaan peran tiap pasangan kode sehingga jaringan mencerminkan relasi spesifik (causes, mitigates, supports, contradicts, is_part_of, associated_with, influences).
-4. Isi "strength" dengan "high", "medium", atau "low" berdasarkan bukti kutipan & frekuensinya.
-5. Isi "rationale" (1 kalimat Bahasa Indonesia yang jelas) yang menjelaskan bukti logika hubungan kedua kode tersebut.
-6. Gunakan NAMA KODE PERSIS dari daftar Codebook di atas (maksimal 14 relasi paling bermakna & non-redundan membentuk struktur network yang rapi, hindari spaghetti graph yang semua node saling terhubung).`,
+4. DILARANG KERAS memakai "influences" untuk semua relasi, dan DILARANG membuat spaghetti graph!
+5. Isi "strength" dengan "high", "medium", atau "low" berdasarkan bukti kutipan & frekuensinya.
+6. Isi "rationale" (1 kalimat Bahasa Indonesia yang jelas) yang menjelaskan bukti logika hubungan kedua kode tersebut.
+7. Gunakan NAMA KODE PERSIS dari daftar Codebook di atas, batasi MAKSIMAL 8 hingga 12 relasi paling inti dan tidak redundan agar peta mudah dibaca (maksimal ~2–3 garis per kotak).`,
         ]
           .filter(Boolean)
           .join('\n\n'),
         systemInstruction:
-          'Anda adalah peneliti kualitatif senior ahli axial coding & pemodelan kausal (ATLAS.ti/NVivo). Bangun jaringan relasi antar-kode yang tajam, terstruktur (tidak penuh garis bertumpuk), dan menggunakan variasi tipe relasi logis yang akurat sesuai bukti.',
+          'Anda adalah peneliti kualitatif senior ahli axial coding & pemodelan kausal (ATLAS.ti/NVivo). Bangun jaringan relasi antar-kode yang ringkas, fokus hanya pada tema yang relevan dengan fokus penelitian (tidak memasukkan kode yang tidak berkaitan), bebas dari garis kusut, dan mudah dibaca.',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -285,6 +295,12 @@ Susun sub-bab bernomor berikut secara berurutan dan kaya penjelasan:
 ${quantAnalysesSummary?.trim() ? '### 4.6 Integrasi Temuan Statistik Kuantitatif (Triangulasi Mixed-Methods)\n(Uraikan tabel APA statistik & konvergensi dengan temuan kualitatif).\n### 4.7' : '### 4.6'} Pembahasan Akademik & Implikasi Bidang ${studyProgram?.trim() || 'Terkait'}
 (${depthGuidance} Uraikan sintesis konseptual terhadap ${cleanAspects.length > 0 ? 'setiap aspek penelitian' : 'seluruh temuan utama'}, keterbatasan, dan implikasi praktis/kebijakan).
 
+${
+  includeRecentResearch !== false
+    ? `DUKUNGAN PENELITIAN TERBARU (2021–2026): Pada sub-bab Pembahasan (${quantAnalysesSummary?.trim() ? '4.7' : '4.6'}), WAJIB kaitkan, bandingkan, dan dukung temuan lapangan dengan penelitian empiris atau artikel jurnal terbaru (tahun 2021–2026)${studyProgram?.trim() ? ` dalam disiplin ilmu ${studyProgram.trim()}` : ''} (cantumkan nama penulis, tahun, fokus temuan, serta bagaimana riset tersebut menguatkan atau membedakan hasil penelitian ini). Gunakan hasil pencarian literatur terkini apabila tersedia tanpa mengarang referensi palsu.`
+    : ''
+}
+
 PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas tanpa mengarang responden atau angka fiktif.`,
         ]
           .filter(Boolean)
@@ -304,19 +320,37 @@ PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas 
     const cleanAspects = Array.isArray(researchAspects)
       ? researchAspects.map((a) => String(a).trim()).filter(Boolean)
       : [];
-    if (!title && cleanKeywords.length === 0 && cleanAspects.length === 0) {
+    const cleanProdi = studyProgram?.trim() || '';
+    const degreeLabel =
+      degreeLevel === 'disertasi'
+        ? 'Disertasi (S3)'
+        : degreeLevel === 'tesis'
+          ? 'Tesis (S2)'
+          : degreeLevel === 'skripsi'
+            ? 'Skripsi (S1)'
+            : '';
+    if (!title && !cleanProdi && cleanKeywords.length === 0 && cleanAspects.length === 0) {
       return {
-        error: 'Judul penelitian, prodi/aspek, atau minimal 1 kata kunci wajib diisi untuk menyusun codebook.',
+        error: 'Judul penelitian, jurusan/prodi, aspek, atau minimal 1 kata kunci wajib diisi untuk menyusun codebook.',
       };
     }
+    const degreeDepthPrompt =
+      degreeLevel === 'disertasi'
+        ? 'Jenjang S3 (Disertasi): susun konstruk teoretis mendalam, dimensi epistemologis/mekanistik, serta sub-kode konseptual tingkat lanjut.'
+        : degreeLevel === 'tesis'
+          ? 'Jenjang S2 (Tesis): susun konstruk analitik menengah-lanjut yang siap memetakan dinamika antar-variabel/tema dan proposisi lintas kasus.'
+          : degreeLevel === 'skripsi'
+            ? 'Jenjang S1 (Skripsi): susun kode tematik yang operasional, jelas indikator empirisnya di wawancara, dan runtut.'
+            : '';
     return {
       request: {
         contents: [
-          `Susun struktur Codebook penelitian kualitatif yang relevan dan operasional:`,
+          `Susun struktur Codebook penelitian kualitatif yang komprehensif, terklasifikasi secara keilmuan, dan operasional:`,
           title ? `JUDUL PENELITIAN: "${title}"` : '',
-          studyProgram?.trim()
-            ? `PROGRAM STUDI / DISIPLIN ILMU: "${studyProgram.trim()}". Gunakan terminologi konseptual khas bidang ${studyProgram.trim()}.`
+          cleanProdi
+            ? `JURUSAN / PROGRAM STUDI: "${cleanProdi}". WAJIB gunakan perspektif, teori, dan terminologi konstruk ilmiah khas bidang ${cleanProdi} (contoh: jika Psikologi, klasifikasikan semua aspek afektif, kognitif, perilaku, regulasi emosi, koping, dukungan sosial, resiliensi, efikasi diri, motivasi, dll. yang relevan dengan topik ke dalam Codebook).`
             : '',
+          degreeLabel ? `JENJANG KULIAH: ${degreeLabel}. ${degreeDepthPrompt}` : '',
           cleanAspects.length > 0
             ? `ASPEK PENELITIAN UTAMA (${cleanAspects.length} aspek): ${cleanAspects.map((a) => `"${a}"`).join(', ')}. Jadikan aspek-aspek ini sebagai tema induk atau pastikan setiap aspek tercakup penuh.`
             : '',
@@ -327,12 +361,12 @@ PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas 
           existingCodes && existingCodes.length > 0
             ? `Kode yang sudah ada saat ini: ${existingCodes.join(', ')}. Lengkapi tanpa menduplikasi secara persis.`
             : '',
-          'Kelompokkan kode ke dalam 3 hingga 5 kategori induk (groupName) yang logis, masing-masing memiliki 3 hingga 4 sub-kode (codes) beserta definisi operasional singkat dalam Bahasa Indonesia.',
+          `Kelompokkan kode ke dalam 3 hingga 6 kategori induk (groupName) yang mencerminkan klasifikasi disiplin ilmu${cleanProdi ? ` ${cleanProdi}` : ''}, masing-masing memiliki 3 hingga 4 sub-kode (codes) beserta definisi operasional singkat dalam Bahasa Indonesia.`,
         ]
           .filter(Boolean)
           .join('\n\n'),
         systemInstruction:
-          `Anda adalah ahli metodologi penelitian kualitatif${studyProgram?.trim() ? ` bidang ${studyProgram.trim()}` : ''}. Susun codebook hierarkis lengkap (3-5 groups, setiap group wajib berisi array codes minimal 3 item dengan name & definition <= 15 kata, serta color hex seperti #0F766E).`,
+          `Anda adalah pakar metodologi penelitian kualitatif${cleanProdi ? ` dan guru besar jurusan ${cleanProdi}` : ''}${degreeLabel ? ` untuk jenjang ${degreeLabel}` : ''}. Susun codebook hierarkis lengkap (3-6 groups sesuai klasifikasi keilmuan, setiap group wajib berisi array codes minimal 3 item dengan name & definition <= 16 kata yang siap dipakai untuk mengklasifikasikan wawancara, serta color hex seperti #0F766E).`,
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -438,13 +472,13 @@ PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas 
     return {
       request: {
         contents: [
-          `Tugas: Lakukan deductive & interpretive coding menyeluruh pada teks "${documentTitle || 'Wawancara'}"${partLabel} dengan menelaah setiap paragraf dari awal sampai akhir, lalu mencocokkan makna tiap segmen ke CODEBOOK PENELITI.`,
+          `Tugas: Lakukan deductive & interpretive coding menyeluruh pada teks "${documentTitle || 'Wawancara'}"${partLabel} dengan menelaah setiap paragraf dari awal sampai akhir, lalu mencocokkan makna tiap segmen ke CODEBOOK PENELITI${studyProgram?.trim() ? ` menggunakan lensa keilmuan Jurusan ${studyProgram.trim()}` : ''}${degreeLevel ? ` (jenjang ${degreeLevel.toUpperCase()})` : ''}.`,
           `DAFTAR CODEBOOK RESMI (GUNAKAN NAMA KODE PERSIS DARI DAFTAR INI):\n${codebookLines}`,
-          `ATURAN DEDUCTIVE CODING MENDALAM:\n1. Baca SELURUH isi teks bagian ini secara urut dari kalimat pertama hingga terakhir (awal, tengah, akhir) — jangan berhenti hanya di paragraf pembuka.\n2. Gunakan LOGIKA KONSEPTUAL & INTERPRETIF (bukan sekadar pencocokan kata persis): narasumber sering menyampaikan ide, pengalaman, keluhan, sikap, atau kondisi secara tersirat tanpa menyebut istilah Codebook secara literal. Jika secara makna logis suatu pernyataan mencerminkan atau relevan dengan definisi salah satu kode, tetap coding ke kode yang paling tepat.\n3. Temukan sebanyak mungkin segmen bermakna yang benar-benar relevan di seluruh bagian teks ini (umumnya 6 hingga 20 segmen per bagian teks jika dokumen padat informasi; satu paragraf dapat dipecah menjadi beberapa kutipan atau diberi lebih dari satu kode bila mengandung dua tema berbeda).\n4. "codeName" WAJIB persis sama dengan salah satu nama di daftar Codebook resmi di atas.\n5. "exactQuote" WAJIB kutipan verbatim persis kata-per-kata yang tertulis di teks transkrip (jangan memparafrase).\n6. Isi "rationale" (1-2 kalimat ringkas Bahasa Indonesia) yang menjelaskan logika kecocokan makna antara kutipan tersebut dan kode/definisi Codebook.`,
+          `ATURAN DEDUCTIVE CODING MENDALAM:\n1. Baca SELURUH isi teks bagian ini secara urut dari kalimat pertama hingga terakhir (awal, tengah, akhir) — jangan berhenti hanya di paragraf pembuka.\n2. Gunakan LOGIKA KONSEPTUAL & INTERPRETIF${studyProgram?.trim() ? ` sesuai kerangka teori jurusan ${studyProgram.trim()}` : ''} (bukan sekadar pencocokan kata persis): narasumber sering menyampaikan ide, pengalaman, dinamika, atau sikap secara tersirat tanpa menyebut istilah Codebook secara literal. Jika secara makna logis suatu pernyataan mencerminkan atau relevan dengan definisi salah satu kode, tetap coding ke kode yang paling tepat.\n3. Temukan sebanyak mungkin segmen bermakna yang benar-benar relevan di seluruh bagian teks ini (umumnya 6 hingga 20 segmen per bagian teks jika dokumen padat informasi; satu paragraf dapat dipecah menjadi beberapa kutipan atau diberi lebih dari satu kode bila mengandung dua tema berbeda).\n4. "codeName" WAJIB persis sama dengan salah satu nama di daftar Codebook resmi di atas.\n5. "exactQuote" WAJIB kutipan verbatim persis kata-per-kata yang tertulis di teks transkrip (jangan memparafrase).\n6. Isi "rationale" (1-2 kalimat ringkas Bahasa Indonesia) yang menjelaskan logika kecocokan makna antara kutipan tersebut dan kode/definisi Codebook.`,
           `TEKS DOKUMEN${partLabel}:\n${clipped}`,
         ].join('\n\n'),
         systemInstruction:
-          'Anda adalah asisten peneliti kualitatif ahli deductive & interpretive coding. Telaah seluruh teks secara menyeluruh tanpa melewatkan bagian tengah/akhir, gunakan penalaran makna logis untuk memetakan pernyataan implisit maupun eksplisit ke daftar Codebook yang paling sesuai, dan kembalikan semua temuan relevan dengan exactQuote verbatim persis.',
+          `Anda adalah asisten peneliti kualitatif ahli deductive & interpretive coding${studyProgram?.trim() ? ` bidang ${studyProgram.trim()}` : ''}. Telaah seluruh teks secara menyeluruh tanpa melewatkan bagian tengah/akhir, gunakan penalaran makna logis untuk memetakan pernyataan implisit maupun eksplisit ke daftar Codebook yang paling sesuai, dan kembalikan semua temuan relevan dengan exactQuote verbatim persis.`,
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -482,15 +516,15 @@ PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas 
     return {
       request: {
         contents: [
-          `Analisis seluruh transkrip wawancara "${documentTitle || 'Wawancara'}"${partLabel} ini secara tematik dari awal hingga akhir.`,
+          `Analisis seluruh transkrip wawancara "${documentTitle || 'Wawancara'}"${partLabel} ini secara tematik dari awal hingga akhir${studyProgram?.trim() ? ` dengan fokus klasifikasi ilmu ${studyProgram.trim()}` : ''}${degreeLevel ? ` (level ${degreeLevel.toUpperCase()})` : ''}.`,
           existingCodes && existingCodes.length > 0
             ? `Kode yang sudah ada di codebook: ${existingCodes.join(', ')}. Gunakan ulang kode yang relevan atau buat kode baru jika muncul tema baru.`
-            : 'Buat daftar kode tematik yang ringkas, jelas, dan akademis dalam Bahasa Indonesia.',
+            : `Buat daftar kode tematik yang ringkas, jelas, dan akademis dalam Bahasa Indonesia${studyProgram?.trim() ? ` sesuai terminologi bidang ${studyProgram.trim()}` : ''}.`,
           'Baca seluruh bagian teks secara menyeluruh dan pilih hingga 16 segmen paling bermakna (awal, tengah, akhir). Untuk setiap saran coding, berikan kutipan PERSIS (verbatim substring) dari transkrip agar dapat ditandai langsung di dokumen.',
           `TRANSKRIP${partLabel}:\n${clipped}`,
         ].join('\n\n'),
         systemInstruction:
-          'Anda adalah asisten peneliti kualitatif ahli metodologi Grounded Theory & analisis tematik. Jawab ringkas dalam Bahasa Indonesia yang natural dan akademis.',
+          `Anda adalah asisten peneliti kualitatif ahli metodologi Grounded Theory & analisis tematik${studyProgram?.trim() ? ` bidang ${studyProgram.trim()}` : ''}. Jawab ringkas dalam Bahasa Indonesia yang natural dan akademis.`,
         responseSchema: {
           type: Type.OBJECT,
           properties: {

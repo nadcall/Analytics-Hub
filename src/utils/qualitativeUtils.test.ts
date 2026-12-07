@@ -421,3 +421,59 @@ test('detectSpeakersInTranscript and findSpeakerUtteranceSpans match multi-turn 
   assert.ok(spk2BodyOnly[0].exactText.endsWith('musim hujan.'));
 });
 
+test('inferLocalCodeRelations caps dense graphs and respects focusTerms without spaghetti edges', () => {
+  const manyCodes = Array.from({ length: 16 }, (_, idx) => ({
+    id: `mc_${idx}`,
+    name: idx < 4 ? `Regulasi Emosi ${idx}` : `Topik Lain ${idx}`,
+    color: '#0F766E',
+    parentId: null,
+    definition: idx < 4 ? 'Strategi psikologis mengatasi stres' : 'Topik terpisah',
+  }));
+  const multiQuotes = manyCodes.map((c, idx) => ({
+    id: `mq_${idx}`,
+    documentId: 'doc1',
+    startOffset: idx * 2,
+    endOffset: idx * 2 + 1,
+    exactText: `Kutipan ${idx}`,
+    codeIds: idx < 6 ? [c.id, manyCodes[(idx + 1) % 6].id] : [c.id],
+    createdAt: '2026-10-01T00:00:00.000Z',
+  }));
+
+  const denseRes = inferLocalCodeRelations(
+    {
+      documents: sampleQual.documents,
+      codes: manyCodes,
+      quotations: multiQuotes,
+      memos: [],
+      relations: [],
+    },
+    { maxCrossRelations: 8, maxDegreePerCode: 3 }
+  );
+  assert.ok(denseRes.relations.length <= 8, `Expected <= 8 relations, got ${denseRes.relations.length}`);
+
+  const focusedRes = inferLocalCodeRelations(
+    {
+      documents: sampleQual.documents,
+      codes: manyCodes,
+      quotations: multiQuotes,
+      memos: [],
+      relations: [],
+    },
+    { focusTerms: ['regulasi', 'psikologis'], maxCrossRelations: 8 }
+  );
+  assert.ok(focusedRes.relations.length > 0);
+  for (const r of focusedRes.relations) {
+    assert.ok(
+      r.sourceCodeId.startsWith('mc_0') ||
+        r.sourceCodeId.startsWith('mc_1') ||
+        r.sourceCodeId.startsWith('mc_2') ||
+        r.sourceCodeId.startsWith('mc_3') ||
+        r.targetCodeId.startsWith('mc_0') ||
+        r.targetCodeId.startsWith('mc_1') ||
+        r.targetCodeId.startsWith('mc_2') ||
+        r.targetCodeId.startsWith('mc_3')
+    );
+  }
+});
+
+

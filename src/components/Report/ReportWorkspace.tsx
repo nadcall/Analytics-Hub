@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   FileText,
@@ -21,6 +21,7 @@ import {
   Plus,
   X,
   SlidersHorizontal,
+  Globe,
 } from 'lucide-react';
 import {
   Language,
@@ -152,7 +153,7 @@ const REPORT_RELATION_META: Record<
 };
 
 function renderInlineFormatting(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
@@ -168,8 +169,47 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
         </em>
       );
     }
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={idx}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[#0F766E] dark:text-teal-400 underline underline-offset-2 hover:text-[#115E59] dark:hover:text-teal-300 break-words"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
     return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
+}
+
+function appendGroundingReferencesSection(
+  markdown: string,
+  sources: { title: string; uri: string }[] | undefined,
+  lang: Language
+): string {
+  if (!sources || sources.length === 0) return markdown;
+  const unique: { title: string; uri: string }[] = [];
+  const seen = new Set<string>();
+  for (const s of sources) {
+    const uri = (s.uri ?? '').trim();
+    if (!/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    unique.push({ title: (s.title ?? uri).trim() || uri, uri });
+  }
+  if (unique.length === 0) return markdown;
+  const heading =
+    lang === 'id'
+      ? '### Referensi Penelitian Terbaru Pendukung (Grounding)'
+      : '### Supporting Recent Research References (Grounding)';
+  const bullets = unique
+    .map((s, idx) => `- ${idx + 1}. [${s.title}](${s.uri})`)
+    .join('\n');
+  return `${markdown.trimEnd()}\n\n${heading}\n${bullets}\n`;
 }
 
 function renderAcademicMarkdown(markdown: string): React.ReactNode[] {
@@ -303,21 +343,58 @@ export const ReportWorkspace: React.FC<Props> = ({
   onNavigateModule,
 }) => {
   const existingReport = project.reports?.[0];
-  const [degreeLevel, setDegreeLevel] = useState<'skripsi' | 'tesis' | 'disertasi'>('skripsi');
-  const [studyProgram, setStudyProgram] = useState<string>('');
-  const [researchAspects, setResearchAspects] = useState<string[]>([]);
+  const [degreeLevel, setDegreeLevel] = useState<'skripsi' | 'tesis' | 'disertasi'>(
+    project.qualitative.degreeLevel ?? 'skripsi'
+  );
+  const [studyProgram, setStudyProgram] = useState<string>(
+    project.qualitative.studyProgram ?? ''
+  );
+  const [researchAspects, setResearchAspects] = useState<string[]>(
+    project.qualitative.researchAspects ?? []
+  );
+  const [includeRecentResearch, setIncludeRecentResearch] = useState(true);
   const [aspectInput, setAspectInput] = useState<string>('');
   const [showAcademicConfig, setShowAcademicConfig] = useState(true);
   const [reportNetworkAutoLayout, setReportNetworkAutoLayout] = useState(true);
   const [includeIsolatedInReportNet, setIncludeIsolatedInReportNet] = useState(false);
 
+  useEffect(() => {
+    if (project.qualitative.degreeLevel) {
+      setDegreeLevel(project.qualitative.degreeLevel);
+    }
+  }, [project.qualitative.degreeLevel]);
+
+  useEffect(() => {
+    setStudyProgram(project.qualitative.studyProgram ?? '');
+  }, [project.qualitative.studyProgram]);
+
+  useEffect(() => {
+    if (project.qualitative.researchAspects) {
+      setResearchAspects(project.qualitative.researchAspects);
+    }
+  }, [project.qualitative.researchAspects]);
+
+  const syncAcademicProfile = (
+    nextDegree: 'skripsi' | 'tesis' | 'disertasi',
+    nextProdi: string,
+    nextAspects: string[]
+  ) => {
+    if (!onUpdateQualitative) return;
+    onUpdateQualitative({
+      ...project.qualitative,
+      degreeLevel: nextDegree,
+      studyProgram: nextProdi.trim() || undefined,
+      researchAspects: nextAspects.length > 0 ? nextAspects : undefined,
+    });
+  };
+
   const [draftText, setDraftText] = useState<string>(
     () =>
       existingReport?.contentMarkdown ??
       buildLocalResearchReportDraft(project, lang, {
-        degreeLevel: 'skripsi',
-        studyProgram: '',
-        researchAspects: [],
+        degreeLevel: project.qualitative.degreeLevel ?? 'skripsi',
+        studyProgram: project.qualitative.studyProgram ?? '',
+        researchAspects: project.qualitative.researchAspects ?? [],
       })
   );
   const [viewMode, setViewMode] = useState<ReportViewMode>('split');
@@ -350,7 +427,9 @@ export const ReportWorkspace: React.FC<Props> = ({
     const clean = aspectInput.trim();
     if (!clean) return;
     if (!researchAspects.some((a) => a.toLowerCase() === clean.toLowerCase())) {
-      setResearchAspects((prev) => [...prev, clean]);
+      const next = [...researchAspects, clean];
+      setResearchAspects(next);
+      syncAcademicProfile(degreeLevel, studyProgram, next);
     }
     setAspectInput('');
   };
@@ -468,16 +547,25 @@ export const ReportWorkspace: React.FC<Props> = ({
           studyProgram: studyProgram.trim() || undefined,
           researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
           degreeLevel,
+          includeRecentResearch,
           existingCodes: qual.codes.map((c) => (c.definition ? `${c.name} (${c.definition})` : c.name)),
           ...summaryInputs,
         },
         userGeminiKey
-      )) as { reportMarkdown?: string };
+      )) as {
+        reportMarkdown?: string;
+        groundingSources?: { title: string; uri: string }[];
+      };
 
       if (data.reportMarkdown) {
         setAiProgressPct(100);
         setAiProgressStage(lang === 'id' ? 'Naskah BAB IV selesai disusun!' : 'Chapter IV draft completed!');
-        const enriched = appendMissingEmpiricalSections(data.reportMarkdown, project, lang);
+        const withRefs = appendGroundingReferencesSection(
+          data.reportMarkdown,
+          data.groundingSources,
+          lang
+        );
+        const enriched = appendMissingEmpiricalSections(withRefs, project, lang);
         persistDraft(enriched, 'gemini_ai');
       }
     } catch (err) {
@@ -506,6 +594,9 @@ export const ReportWorkspace: React.FC<Props> = ({
 
     let workingQual: QualitativeWorkspaceData = {
       ...project.qualitative,
+      studyProgram: studyProgram.trim() || undefined,
+      degreeLevel,
+      researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
       codes: [...project.qualitative.codes],
       quotations: [...project.qualitative.quotations],
       relations: [...project.qualitative.relations],
@@ -601,6 +692,8 @@ export const ReportWorkspace: React.FC<Props> = ({
                 totalChunks: chunks.length,
                 existingCodes: codeNames,
                 codebookDetails,
+                studyProgram: studyProgram.trim() || undefined,
+                degreeLevel,
               },
               userGeminiKey
             )) as {
@@ -707,8 +800,18 @@ export const ReportWorkspace: React.FC<Props> = ({
           // Graceful fallback to local logic inference if AI network call hiccups
         }
 
-        const localFallback = inferLocalCodeRelations(workingQual);
-        workingQual.relations = localFallback.relations;
+        if (workingQual.relations.length === 0) {
+          const focusTerms = [
+            ...(studyProgram.trim() ? [studyProgram.trim()] : []),
+            ...researchAspects,
+          ];
+          const localFallback = inferLocalCodeRelations(workingQual, {
+            focusTerms,
+            maxCrossRelations: 10,
+            maxDegreePerCode: 3,
+          });
+          workingQual.relations = localFallback.relations;
+        }
         workingQual.nodePositions = computeAutoNetworkLayout(workingQual.codes, workingQual.relations, {
           width: 1280,
           height: 820,
@@ -737,11 +840,15 @@ export const ReportWorkspace: React.FC<Props> = ({
           studyProgram: studyProgram.trim() || undefined,
           researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
           degreeLevel,
+          includeRecentResearch,
           existingCodes: workingQual.codes.map((c) => (c.definition ? `${c.name} (${c.definition})` : c.name)),
           ...summaryInputs,
         },
         userGeminiKey
-      )) as { reportMarkdown?: string };
+      )) as {
+        reportMarkdown?: string;
+        groundingSources?: { title: string; uri: string }[];
+      };
 
       if (reportData.reportMarkdown) {
         setAiProgressPct(100);
@@ -750,8 +857,13 @@ export const ReportWorkspace: React.FC<Props> = ({
             ? 'Full Power AI selesai: Codebook, Koding, Network & Naskah BAB IV siap!'
             : 'Full Power AI completed!'
         );
-        const enriched = appendMissingEmpiricalSections(
+        const withRefs = appendGroundingReferencesSection(
           reportData.reportMarkdown,
+          reportData.groundingSources,
+          lang
+        );
+        const enriched = appendMissingEmpiricalSections(
+          withRefs,
           { ...project, qualitative: workingQual },
           lang
         );
@@ -780,8 +892,21 @@ export const ReportWorkspace: React.FC<Props> = ({
     const groupMatrix = computeCodeByGroupMatrix(qual);
     const docMatrix = computeCodeByDocumentMatrix(qual);
 
+    // Keep report visual network crisp: cap to top 14 highest-signal relations if overcrowded
+    const strengthScore = (s?: 'high' | 'medium' | 'low') => (s === 'high' ? 3 : s === 'low' ? 1 : 2);
+    const sortedReportRelations =
+      qual.relations.length > 14
+        ? [...qual.relations]
+            .sort((a, b) => {
+              const scoreA = strengthScore(a.strength) + (a.relation === 'is_part_of' ? 0 : 2);
+              const scoreB = strengthScore(b.strength) + (b.relation === 'is_part_of' ? 0 : 2);
+              return scoreB - scoreA;
+            })
+            .slice(0, 14)
+        : qual.relations;
+
     const linkedCodeIds = new Set<string>();
-    for (const rel of qual.relations) {
+    for (const rel of sortedReportRelations) {
       linkedCodeIds.add(rel.sourceCodeId);
       linkedCodeIds.add(rel.targetCodeId);
     }
@@ -792,7 +917,7 @@ export const ReportWorkspace: React.FC<Props> = ({
 
     const targetW = 980;
     const targetH = Math.max(420, Math.min(720, 240 + displayNetworkCodes.length * 46));
-    const autoPositions = computeAutoNetworkLayout(displayNetworkCodes, qual.relations, {
+    const autoPositions = computeAutoNetworkLayout(displayNetworkCodes, sortedReportRelations, {
       width: targetW,
       height: targetH,
       paddingX: 118,
@@ -825,7 +950,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       return { x: from.x + vx * t, y: from.y + vy * t };
     };
 
-    const networkEdges = qual.relations
+    const networkEdges = sortedReportRelations
       .map((rel, rIdx) => {
         const srcPos = nodePositions[rel.sourceCodeId];
         const tgtPos = nodePositions[rel.targetCodeId];
@@ -1153,7 +1278,10 @@ export const ReportWorkspace: React.FC<Props> = ({
                 <button
                   key={lvl.id}
                   type="button"
-                  onClick={() => setDegreeLevel(lvl.id)}
+                  onClick={() => {
+                    setDegreeLevel(lvl.id);
+                    syncAcademicProfile(lvl.id, studyProgram, researchAspects);
+                  }}
                   className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
                     degreeLevel === lvl.id
                       ? 'bg-[#0F766E] text-white'
@@ -1179,14 +1307,42 @@ export const ReportWorkspace: React.FC<Props> = ({
               type="text"
               value={studyProgram}
               onChange={(e) => setStudyProgram(e.target.value)}
+              onBlur={() => syncAcademicProfile(degreeLevel, studyProgram, researchAspects)}
               placeholder={
                 lang === 'id'
-                  ? 'Contoh: Kesehatan Masyarakat / Manajemen / Komunikasi'
-                  : 'e.g., Public Health / Communication'
+                  ? 'Contoh: Psikologi / Kesehatan Masyarakat / Komunikasi'
+                  : 'e.g., Psychology / Public Health / Communication'
               }
               className="w-56 sm:w-64 rounded-md border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0F766E]"
             />
           </div>
+
+          <button
+            type="button"
+            data-testid="toggle-recent-research"
+            onClick={() => setIncludeRecentResearch((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              includeRecentResearch
+                ? 'border-[#0F766E] bg-teal-50 dark:bg-teal-950/60 text-[#0F766E] dark:text-teal-300'
+                : 'border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400'
+            }`}
+            title={
+              lang === 'id'
+                ? 'Sertakan kajian & referensi penelitian terbaru (2021–2026) via Google Search Grounding'
+                : 'Include supporting recent research (2021–2026) via Google Search Grounding'
+            }
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {lang === 'id'
+                ? includeRecentResearch
+                  ? 'Penelitian Terbaru: Aktif'
+                  : 'Penelitian Terbaru: Nonaktif'
+                : includeRecentResearch
+                  ? 'Recent Research: On'
+                  : 'Recent Research: Off'}
+            </span>
+          </button>
 
           <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[240px]">
             <span className="font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
@@ -1200,7 +1356,11 @@ export const ReportWorkspace: React.FC<Props> = ({
                 <span>{asp}</span>
                 <button
                   type="button"
-                  onClick={() => setResearchAspects((prev) => prev.filter((x) => x !== asp))}
+                  onClick={() => {
+                    const next = researchAspects.filter((x) => x !== asp);
+                    setResearchAspects(next);
+                    syncAcademicProfile(degreeLevel, studyProgram, next);
+                  }}
                   className="hover:text-red-600"
                   aria-label={`Hapus aspek ${asp}`}
                 >

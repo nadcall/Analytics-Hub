@@ -112,6 +112,9 @@ export interface QualitativeWorkspaceData {
   memos: QualMemo[];
   relations: QualCodeRelation[];
   nodePositions?: Record<string, { x: number; y: number }>;
+  studyProgram?: string;
+  degreeLevel?: 'skripsi' | 'tesis' | 'disertasi';
+  researchAspects?: string[];
 }
 
 // ============================================================================

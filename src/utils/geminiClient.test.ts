@@ -141,4 +141,56 @@ test('buildQualitativeGeminiRequest builds logic-driven build_network prompt wit
   assert.ok(schemaProps?.relation?.enum?.includes('contradicts'));
 });
 
+test('buildQualitativeGeminiRequest classifies codebook & coding by Jurusan (studyProgram) and Jenjang (degreeLevel)', () => {
+  const cbReq = buildQualitativeGeminiRequest({
+    action: 'generate_codebook',
+    studyTitle: 'Resiliensi Mahasiswa Rantau',
+    studyProgram: 'Psikologi',
+    degreeLevel: 'tesis',
+    keywords: ['regulasi emosi', 'dukungan sosial'],
+  });
+  assert.equal(cbReq.error, undefined);
+  assert.ok(cbReq.request?.contents.includes('Psikologi'));
+  assert.ok(cbReq.request?.contents.includes('Tesis (S2)'));
+  assert.ok(cbReq.request?.systemInstruction.includes('Psikologi'));
+
+  const codeReq = buildQualitativeGeminiRequest({
+    action: 'code_by_codebook',
+    documentTitle: 'Wawancara Mahasiswa 01',
+    transcriptText: 'Saya sering merasa cemas saat jauh dari keluarga, lalu mencoba menenangkan diri.',
+    studyProgram: 'Psikologi',
+    degreeLevel: 'disertasi',
+    codebookDetails: [{ name: 'Regulasi Emosi', definition: 'Strategi mengelola emosi negatif' }],
+  });
+  assert.equal(codeReq.error, undefined);
+  assert.ok(codeReq.request?.contents.includes('Psikologi'));
+  assert.ok(codeReq.request?.contents.includes('DISERTASI'));
+});
+
+test('buildQualitativeGeminiRequest includes recent research (2021-2026) directive when includeRecentResearch is enabled', () => {
+  const repReq = buildQualitativeGeminiRequest({
+    action: 'write_full_report',
+    studyTitle: 'Dinamika Coping Stres Akademik',
+    studyProgram: 'Psikologi',
+    degreeLevel: 'skripsi',
+    includeRecentResearch: true,
+    existingCodes: ['Regulasi Emosi'],
+  });
+  assert.equal(repReq.error, undefined);
+  assert.ok(repReq.request?.contents.includes('2021–2026'));
+  assert.ok(repReq.request?.contents.includes('Psikologi'));
+
+  const repNoRecent = buildQualitativeGeminiRequest({
+    action: 'write_full_report',
+    studyTitle: 'Dinamika Coping Stres Akademik',
+    studyProgram: 'Psikologi',
+    degreeLevel: 'skripsi',
+    includeRecentResearch: false,
+    existingCodes: ['Regulasi Emosi'],
+  });
+  assert.equal(repNoRecent.error, undefined);
+  assert.ok(!repNoRecent.request?.contents.includes('DUKUNGAN PENELITIAN TERBARU'));
+});
+
+
 
