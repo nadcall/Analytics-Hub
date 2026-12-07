@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Type } from '@google/genai';
 import {
+  buildJsonSchemaInstructionHint,
   buildQualitativeGeminiRequest,
   formatGeminiErrorMessage,
+  safeParseAiJson,
   splitTranscriptIntoChunks,
 } from './geminiQualitativeSpec';
 import { invokeQualitativeGemini } from './geminiClient';
@@ -190,6 +193,71 @@ test('buildQualitativeGeminiRequest includes recent research (2021-2026) directi
   });
   assert.equal(repNoRecent.error, undefined);
   assert.ok(!repNoRecent.request?.contents.includes('DUKUNGAN PENELITIAN TERBARU'));
+});
+
+test('buildJsonSchemaInstructionHint & safeParseAiJson handle OpenAI/Claude structured JSON reliably', () => {
+  const hint = buildJsonSchemaInstructionHint({
+    type: Type.OBJECT,
+    properties: {
+      relations: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            relation: { type: Type.STRING, enum: ['causes', 'mitigates'] },
+          },
+        },
+      },
+    },
+  });
+  assert.ok(hint.includes('causes'));
+  assert.ok(hint.includes('mitigates'));
+
+  const parsedFenced = safeParseAiJson(
+    'Berikut hasil JSON:\n```json\n{"groups":[{"groupName":"Regulasi Emosi"}]}\n```\nSemoga membantu!'
+  );
+  assert.equal((parsedFenced.groups as Array<{ groupName: string }>)[0].groupName, 'Regulasi Emosi');
+});
+
+test('formatGeminiErrorMessage formats OpenAI and Claude key/quota errors accurately', () => {
+  const openaiKeyErr = formatGeminiErrorMessage(new Error('Incorrect API key provided'), 'openai');
+  assert.equal(openaiKeyErr.isKeyError, true);
+  assert.ok(openaiKeyErr.message.includes('OpenAI'));
+
+  const claudeKeyErr = formatGeminiErrorMessage(new Error('invalid x-api-key'), 'claude');
+  assert.equal(claudeKeyErr.isKeyError, true);
+  assert.ok(claudeKeyErr.message.includes('Claude'));
+});
+
+test('invokeQualitativeGemini forwards selected provider (openai/claude) and x-user-ai-key header', async () => {
+  const origFetch = globalThis.fetch;
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, unknown> = {};
+
+  globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+    capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({ groups: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await invokeQualitativeGemini(
+      {
+        action: 'generate_codebook',
+        provider: 'claude',
+        studyTitle: 'Studi Kopi',
+        keywords: ['kualitas'],
+      },
+      'sk-ant-test-key'
+    );
+    assert.equal(capturedBody.provider, 'claude');
+    assert.equal(capturedHeaders['x-user-ai-key'], 'sk-ant-test-key');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 

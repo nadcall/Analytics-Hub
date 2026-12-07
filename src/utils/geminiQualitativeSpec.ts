@@ -1,5 +1,7 @@
 import { Type, type Schema } from '@google/genai';
 
+export type AiProvider = 'gemini' | 'openai' | 'claude';
+
 export type QualitativeAiAction =
   | 'suggest_codes'
   | 'code_by_codebook'
@@ -18,6 +20,7 @@ export interface CodebookDetailInput {
 
 export interface QualitativeAiPayload {
   action: QualitativeAiAction;
+  provider?: AiProvider;
   transcriptText?: string;
   documentTitle?: string;
   chunkIndex?: number;
@@ -580,13 +583,61 @@ PATUHI ATURAN KETAT: Gunakan angka persis dan kutipan verbatim yang ada di atas 
   return { error: 'Action tidak dikenal.' };
 }
 
-export function formatGeminiErrorMessage(err: unknown): { isKeyError: boolean; message: string } {
-  let raw = err instanceof Error ? err.message : String(err || 'Gagal menghubungi Gemini API.');
+function describeSchemaNode(schema: Schema, depth = 0): unknown {
+  if (!schema || depth > 5) return 'any';
+  const t = String(schema.type || '').toUpperCase();
+  if (t === 'OBJECT' && schema.properties) {
+    const out: Record<string, unknown> = {};
+    for (const [key, prop] of Object.entries(schema.properties)) {
+      out[key] = describeSchemaNode(prop, depth + 1);
+    }
+    return out;
+  }
+  if (t === 'ARRAY' && schema.items) {
+    return [describeSchemaNode(schema.items, depth + 1)];
+  }
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    return `enum(${schema.enum.join(' | ')})`;
+  }
+  if (t === 'STRING') return 'string';
+  if (t === 'NUMBER' || t === 'INTEGER') return 'number';
+  if (t === 'BOOLEAN') return 'boolean';
+  return 'string';
+}
+
+/**
+ * Converts a Gemini @google/genai Schema into a strict JSON shape instruction
+ * for OpenAI and Anthropic Claude requests so structured JSON outputs remain consistent.
+ */
+export function buildJsonSchemaInstructionHint(schema: Schema): string {
+  const shape = describeSchemaNode(schema);
+  return [
+    'ATURAN FORMAT OUTPUT JSON KETAT:',
+    'Kembalikan HANYA objek JSON valid tanpa teks pengantar, tanpa penjelasan tambahan, dan tanpa blok markdown.',
+    `Gunakan struktur JSON persis seperti skema berikut:\n${JSON.stringify(shape, null, 2)}`,
+  ].join('\n');
+}
+
+const PROVIDER_DISPLAY_NAME: Record<AiProvider, string> = {
+  gemini: 'Gemini',
+  openai: 'OpenAI',
+  claude: 'Claude',
+};
+
+export function formatGeminiErrorMessage(
+  err: unknown,
+  provider: AiProvider = 'gemini'
+): { isKeyError: boolean; message: string } {
+  const label = PROVIDER_DISPLAY_NAME[provider] || 'AI';
+  let raw = err instanceof Error ? err.message : String(err || `Gagal menghubungi ${label} API.`);
   for (let pass = 0; pass < 2; pass++) {
     const trimmed = raw.trim();
     if (trimmed.startsWith('{')) {
       try {
-        const parsed = JSON.parse(trimmed) as { error?: { message?: string; code?: number }; message?: string };
+        const parsed = JSON.parse(trimmed) as {
+          error?: { message?: string; code?: number; type?: string };
+          message?: string;
+        };
         if (parsed?.error?.message) raw = parsed.error.message;
         else if (parsed?.message) raw = parsed.message;
       } catch {
@@ -594,18 +645,23 @@ export function formatGeminiErrorMessage(err: unknown): { isKeyError: boolean; m
       }
     }
   }
-  const isKeyError = /api key|api_key_invalid|unauthorized|permission|401|403/i.test(raw);
-  const isOverloaded = /503|unavailable|high demand|overloaded|resource_exhausted|429/i.test(raw);
+  const isKeyError =
+    /api key|api_key_invalid|invalid x-api-key|incorrect api key|authentication_error|unauthorized|permission|401|403/i.test(
+      raw
+    );
+  const isServerBusy = /503|529|unavailable|high demand|overloaded/i.test(raw);
+  const isRateLimited = /resource_exhausted|rate_limit|insufficient_quota|429/i.test(raw);
   if (isKeyError) {
     return {
       isKeyError: true,
-      message: 'API Key Gemini tidak valid atau belum memiliki akses. Periksa kembali API Key Anda.',
+      message: `API Key ${label} tidak valid atau belum memiliki akses. Periksa kembali API Key ${label} Anda.`,
     };
   }
-  if (isOverloaded) {
+  if (isServerBusy || isRateLimited) {
+    const codeLabel = isServerBusy ? '503' : '429';
     return {
       isKeyError: false,
-      message: 'Server Gemini sedang sibuk sementara (503). Silakan coba klik ulang beberapa detik lagi.',
+      message: `Server atau kuota ${label} sedang sibuk/terbatas sementara (${codeLabel}). Silakan coba ulang beberapa saat lagi atau periksa kuota akun ${label}.`,
     };
   }
   return { isKeyError: false, message: raw };
@@ -617,8 +673,21 @@ export function safeParseAiJson(
 ): Record<string, unknown> {
   if (!rawText || !rawText.trim()) return fallback;
   let cleaned = rawText.trim();
-  if (cleaned.startsWith('```')) {
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    cleaned = fenceMatch[1].trim();
+  } else if (cleaned.startsWith('```')) {
     cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
   }
-  return JSON.parse(cleaned) as Record<string, unknown>;
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch (firstErr) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const sliced = cleaned.slice(firstBrace, lastBrace + 1);
+      return JSON.parse(sliced) as Record<string, unknown>;
+    }
+    throw firstErr;
+  }
 }

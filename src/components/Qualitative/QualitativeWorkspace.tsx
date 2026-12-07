@@ -11,7 +11,6 @@ import {
   Download,
   Trash2,
   X,
-  KeyRound,
   Check,
   StickyNote,
   BarChart2,
@@ -65,8 +64,20 @@ import {
   parseCodebookFile,
 } from '../../utils/qualitativeUtils';
 import { triggerBlobDownload } from '../../utils/fileSystem';
-import { invokeQualitativeGemini } from '../../utils/geminiClient';
-import { splitTranscriptIntoChunks } from '../../utils/geminiQualitativeSpec';
+import {
+  AI_CONFIG_EVENT,
+  AI_PROVIDER_META,
+  getStoredAiKey,
+  getStoredAiProvider,
+  invokeQualitativeGemini,
+  setStoredAiKey,
+  setStoredAiProvider,
+} from '../../utils/geminiClient';
+import {
+  splitTranscriptIntoChunks,
+  type AiProvider,
+} from '../../utils/geminiQualitativeSpec';
+import { AiProviderIcon, AiProviderSelector } from '../Common/AiProviderSelector';
 import { PdfVisualViewer } from './PdfVisualViewer';
 import { WordCloudPanel } from './WordCloudPanel';
 
@@ -327,14 +338,20 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [memoBody, setMemoBody] = useState('');
   const [editingMemoId, setEditingMemoId] = useState<string | null>(null);
 
-  // User-supplied Gemini API Key (sessionStorage ONLY — never stored on server)
-  const [userGeminiKey, setUserGeminiKey] = useState<string>(() => {
-    try {
-      return sessionStorage.getItem('analyticshub_user_gemini_key') ?? '';
-    } catch {
-      return '';
-    }
-  });
+  // User-supplied AI Provider & API Key (sessionStorage ONLY — never stored on server)
+  const [aiProvider, setAiProvider] = useState<AiProvider>(() => getStoredAiProvider());
+  const [userGeminiKey, setUserGeminiKey] = useState<string>(() =>
+    getStoredAiKey(getStoredAiProvider())
+  );
+  useEffect(() => {
+    const syncConfig = () => {
+      const nextProvider = getStoredAiProvider();
+      setAiProvider(nextProvider);
+      setUserGeminiKey(getStoredAiKey(nextProvider));
+    };
+    window.addEventListener(AI_CONFIG_EVENT, syncConfig);
+    return () => window.removeEventListener(AI_CONFIG_EVENT, syncConfig);
+  }, []);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiBatchProgress, setAiBatchProgress] = useState<string | null>(null);
   const [aiProgressPct, setAiProgressPct] = useState<number>(0);
@@ -653,14 +670,16 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     setEditingSpeakerDraft('');
   };
 
+  const handleChangeAiProvider = (nextProvider: AiProvider) => {
+    setAiProvider(nextProvider);
+    setStoredAiProvider(nextProvider);
+    setUserGeminiKey(getStoredAiKey(nextProvider));
+    setAiError(null);
+  };
+
   const handleSaveGeminiKey = (val: string) => {
     setUserGeminiKey(val);
-    try {
-      if (val.trim()) sessionStorage.setItem('analyticshub_user_gemini_key', val.trim());
-      else sessionStorage.removeItem('analyticshub_user_gemini_key');
-    } catch {
-      // ignore sessionStorage errors
-    }
+    setStoredAiKey(aiProvider, val.trim());
   };
 
   // Multi-File Document Import (TXT / DOCX / PDF visual + text extraction)
@@ -1583,7 +1602,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       | 'build_network'
   ) => {
     setAiError(null);
-    setAiBatchProgress('Menyiapkan konteks & mengirim permintaan ke Gemini AI...');
+    setAiBatchProgress(
+      `Menyiapkan konteks & mengirim permintaan ke ${AI_PROVIDER_META[aiProvider].shortName}...`
+    );
     setAiProgressPct(18);
     setAiLoading(true);
     try {
@@ -1634,6 +1655,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           const chunkData = (await invokeQualitativeGemini(
             {
               action,
+              provider: aiProvider,
               transcriptText: chunks[cIdx],
               documentTitle: activeDoc.title,
               chunkIndex: cIdx,
@@ -1750,6 +1772,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       const data = (await invokeQualitativeGemini(
         {
           action,
+          provider: aiProvider,
           transcriptText: activeDoc?.content ?? '',
           documentTitle: activeDoc?.title ?? '',
           existingCodes: focusedNetworkCodes.map((c) => c.name),
@@ -1954,6 +1977,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           const data = (await invokeQualitativeGemini(
             {
               action: 'suggest_codes',
+              provider: aiProvider,
               transcriptText: chunks[cIdx],
               documentTitle: doc.title,
               chunkIndex: cIdx,
@@ -2027,6 +2051,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           const data = (await invokeQualitativeGemini(
             {
               action: 'code_by_codebook',
+              provider: aiProvider,
               transcriptText: chunks[cIdx],
               documentTitle: doc.title,
               chunkIndex: cIdx,
@@ -2536,8 +2561,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 : 'border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30'
             }`}
           >
-            <Wand2 className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Asisten AI' : 'AI Assistant'}</span>
+            <AiProviderIcon provider={aiProvider} className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {lang === 'id'
+                ? `Asisten AI · ${AI_PROVIDER_META[aiProvider].shortName}`
+                : `AI · ${AI_PROVIDER_META[aiProvider].shortName}`}
+            </span>
           </button>
 
           {/* Ekspor & Laporan Menu */}
@@ -6986,9 +7015,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             >
             <div className="px-4 py-3 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Wand2 className="w-4 h-4 text-amber-500" />
+                <AiProviderIcon provider={aiProvider} className="w-4 h-4 shrink-0" />
                 <span className="font-display text-xs font-bold">
-                  Asisten AI Gemini (Kunci Anda Sendiri)
+                  Asisten AI · {AI_PROVIDER_META[aiProvider].shortName} (BYOK)
                 </span>
               </div>
               <button
@@ -7001,23 +7030,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-              {/* Bring Your Own Gemini API Key */}
-              <div className="rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 space-y-2">
-                <label className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-200">
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Gemini API Key Pribadi (BYOK)</span>
-                </label>
-                <input
-                  type="password"
-                  value={userGeminiKey}
-                  onChange={(e) => handleSaveGeminiKey(e.target.value)}
-                  placeholder="AIzaSy... (hanya disimpan di sesi tab ini)"
-                  className="w-full rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono"
-                />
-                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Semua data bersifat lokal dan kami tidak menyimpan data Anda. Kunci API Anda tidak disimpan di server atau di file .nad. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI.
-                </p>
-              </div>
+              {/* Bring Your Own AI Provider & Key */}
+              <AiProviderSelector
+                provider={aiProvider}
+                apiKey={userGeminiKey}
+                onChangeProvider={handleChangeAiProvider}
+                onChangeApiKey={handleSaveGeminiKey}
+                lang={lang}
+              />
 
               {/* Konteks Jurusan & Jenjang Kuliah untuk Klasifikasi AI */}
               <div className="rounded-lg border border-stone-200 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-950/60 p-2.5 space-y-2">
@@ -7478,24 +7498,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               </button>
             </div>
 
-            {!userGeminiKey.trim() && (
-              <div className="rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 space-y-1.5">
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Masukkan Gemini API Key Anda</span>
-                </label>
-                <input
-                  type="password"
-                  value={userGeminiKey}
-                  onChange={(e) => handleSaveGeminiKey(e.target.value)}
-                  placeholder="AIzaSy... (hanya di sesi tab browser)"
-                  className="w-full rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-mono"
-                />
-                <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Semua data bersifat lokal &amp; kami tidak menyimpan data Anda. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data bocor ke layanan AI.
-                </p>
-              </div>
-            )}
+            <AiProviderSelector
+              provider={aiProvider}
+              apiKey={userGeminiKey}
+              onChangeProvider={handleChangeAiProvider}
+              onChangeApiKey={handleSaveGeminiKey}
+              compact
+              lang={lang}
+            />
 
             <div className="space-y-3 text-xs">
               <div className="rounded-lg border border-teal-200/80 dark:border-teal-900/70 bg-teal-50/40 dark:bg-teal-950/20 p-3 space-y-2.5">

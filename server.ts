@@ -4,16 +4,21 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
+  buildJsonSchemaInstructionHint,
   buildQualitativeGeminiRequest,
   formatGeminiErrorMessage,
   safeParseAiJson,
+  type AiProvider,
+  type BuiltGeminiRequest,
   type QualitativeAiPayload,
 } from './src/utils/geminiQualitativeSpec';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+const OPENAI_MODELS = ['gpt-4o', 'gpt-4o-mini'];
+const CLAUDE_MODELS = ['claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest'];
 
 function extractGroundingSources(
   response: { candidates?: Array<{ groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> }
@@ -33,28 +38,162 @@ function extractGroundingSources(
   return out.slice(0, 8);
 }
 
+function resolveServerEnvKey(provider: AiProvider): string {
+  if (provider === 'openai') {
+    const k = process.env.OPENAI_API_KEY?.trim() || '';
+    return k && k !== 'MY_OPENAI_API_KEY' ? k : '';
+  }
+  if (provider === 'claude') {
+    const k = process.env.ANTHROPIC_API_KEY?.trim() || '';
+    return k && k !== 'MY_ANTHROPIC_API_KEY' ? k : '';
+  }
+  const k = process.env.GEMINI_API_KEY?.trim() || '';
+  return k && k !== 'MY_GEMINI_API_KEY' ? k : '';
+}
+
+async function runOpenAiRequest(
+  apiKey: string,
+  payload: Partial<QualitativeAiPayload>,
+  builtReq: BuiltGeminiRequest
+): Promise<Record<string, unknown>> {
+  const { contents, systemInstruction, responseSchema, emptyJsonFallback, resultField } = builtReq;
+  const fullSystem = responseSchema
+    ? `${systemInstruction}\n\n${buildJsonSchemaInstructionHint(responseSchema)}`
+    : systemInstruction;
+
+  let lastErr: unknown;
+  for (const model of OPENAI_MODELS) {
+    try {
+      const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: fullSystem },
+            { role: 'user', content: contents },
+          ],
+          temperature: payload.action === 'write_full_report' ? 0.35 : 0.2,
+          ...(responseSchema ? { response_format: { type: 'json_object' } } : {}),
+        }),
+      });
+      const rawText = await resp.text();
+      let data: {
+        choices?: Array<{ message?: { content?: string | null } }>;
+        error?: { message?: string };
+      } = {};
+      try {
+        data = JSON.parse(rawText) as typeof data;
+      } catch {
+        // non-JSON response handled below
+      }
+      if (!resp.ok) {
+        throw new Error(data?.error?.message || `OpenAI API error (${resp.status})`);
+      }
+      const text = data.choices?.[0]?.message?.content ?? '';
+      if (resultField) {
+        return { [resultField]: text };
+      }
+      return safeParseAiJson(text, emptyJsonFallback ?? {});
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const canRetryNext =
+        err instanceof SyntaxError || /404|model|unavailable|503|rate_limit|429/i.test(msg);
+      if (!canRetryNext) throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function runClaudeRequest(
+  apiKey: string,
+  builtReq: BuiltGeminiRequest
+): Promise<Record<string, unknown>> {
+  const { contents, systemInstruction, responseSchema, emptyJsonFallback, resultField } = builtReq;
+  const fullSystem = responseSchema
+    ? `${systemInstruction}\n\n${buildJsonSchemaInstructionHint(responseSchema)}`
+    : systemInstruction;
+
+  let lastErr: unknown;
+  for (const model of CLAUDE_MODELS) {
+    try {
+      const resp = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 8192,
+          system: fullSystem,
+          messages: [{ role: 'user', content: contents }],
+        }),
+      });
+      const rawText = await resp.text();
+      let data: {
+        content?: Array<{ type?: string; text?: string }>;
+        error?: { message?: string };
+      } = {};
+      try {
+        data = JSON.parse(rawText) as typeof data;
+      } catch {
+        // non-JSON response handled below
+      }
+      if (!resp.ok) {
+        throw new Error(data?.error?.message || `Claude API error (${resp.status})`);
+      }
+      const text = (data.content ?? [])
+        .filter((block) => block.type === 'text' && typeof block.text === 'string')
+        .map((block) => block.text ?? '')
+        .join('\n');
+      if (resultField) {
+        return { [resultField]: text };
+      }
+      return safeParseAiJson(text, emptyJsonFallback ?? {});
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const canRetryNext =
+        err instanceof SyntaxError || /404|model|overloaded|529|503|rate_limit|429/i.test(msg);
+      if (!canRetryNext) throw err;
+    }
+  }
+  throw lastErr;
+}
+
 async function createApp() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  // Stateless Gemini AI endpoint for Qualitative Analysis.
+  // Stateless multi-provider AI endpoint for Qualitative Analysis (Gemini, OpenAI, Claude).
   // Uses user-supplied API key from request header (never persisted or logged)
-  // or falls back to process.env.GEMINI_API_KEY if configured.
-  app.post('/api/gemini/qualitative', async (req, res) => {
-    const headerKey = req.header('x-user-gemini-key')?.trim();
-    const envKey = process.env.GEMINI_API_KEY?.trim();
-    const validEnvKey = envKey && envKey !== 'MY_GEMINI_API_KEY' ? envKey : '';
-    const apiKey = headerKey || validEnvKey;
+  // or falls back to process.env.*_API_KEY if configured.
+  const handleQualitativeAi: express.RequestHandler = async (req, res) => {
+    const payload = (req.body ?? {}) as Partial<QualitativeAiPayload>;
+    const provider: AiProvider =
+      payload.provider === 'openai' || payload.provider === 'claude' ? payload.provider : 'gemini';
+
+    const headerKey =
+      req.header('x-user-ai-key')?.trim() ||
+      (provider === 'gemini' ? req.header('x-user-gemini-key')?.trim() : '') ||
+      '';
+    const apiKey = headerKey || resolveServerEnvKey(provider);
 
     if (!apiKey) {
+      const providerTitle =
+        provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : 'Gemini';
       res.status(400).json({
-        error:
-          'API Key Gemini belum diisi. Masukkan Gemini API key Anda di panel AI Kualitatif (kunci hanya disimpan sementara di sesi browser Anda dan tidak disimpan di server).',
+        error: `API Key ${providerTitle} belum diisi. Masukkan API Key ${providerTitle} Anda di panel AI (kunci hanya disimpan sementara di sesi browser Anda dan tidak disimpan di server).`,
       });
       return;
     }
 
-    const payload = (req.body ?? {}) as Partial<QualitativeAiPayload>;
     if (!payload.action) {
       res.status(400).json({ error: 'Parameter action wajib diisi.' });
       return;
@@ -70,6 +209,18 @@ async function createApp() {
       built.request;
 
     try {
+      if (provider === 'openai') {
+        const result = await runOpenAiRequest(apiKey, payload, built.request);
+        res.json(result);
+        return;
+      }
+
+      if (provider === 'claude') {
+        const result = await runClaudeRequest(apiKey, built.request);
+        res.json(result);
+        return;
+      }
+
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: {
@@ -90,7 +241,7 @@ async function createApp() {
         payload.includeRecentResearch !== false &&
         !responseSchema;
 
-      for (const model of MODEL_CANDIDATES) {
+      for (const model of GEMINI_MODELS) {
         for (const attemptWithSearch of useSearchGrounding ? [true, false] : [false]) {
           try {
             const isGemini4 = model.startsWith('gemini-4');
@@ -152,12 +303,15 @@ async function createApp() {
 
       throw lastErr;
     } catch (err) {
-      const formatted = formatGeminiErrorMessage(err);
+      const formatted = formatGeminiErrorMessage(err, provider);
       res.status(formatted.isKeyError ? 400 : 502).json({
         error: formatted.message,
       });
     }
-  });
+  };
+
+  app.post('/api/gemini/qualitative', handleQualitativeAi);
+  app.post('/api/ai/qualitative', handleQualitativeAi);
 
   // Never let unknown /api/* requests fall through to HTML SPA fallback
   app.all('/api/*', (_req, res) => {

@@ -7,7 +7,6 @@ import {
   Check,
   Printer,
   Wand2,
-  KeyRound,
   BookOpen,
   BarChart3,
   Eye,
@@ -48,8 +47,20 @@ import {
   inferLocalCodeRelations,
 } from '../../utils/qualitativeUtils';
 import { triggerBlobDownload } from '../../utils/fileSystem';
-import { invokeQualitativeGemini } from '../../utils/geminiClient';
-import { splitTranscriptIntoChunks } from '../../utils/geminiQualitativeSpec';
+import {
+  AI_CONFIG_EVENT,
+  AI_PROVIDER_META,
+  getStoredAiKey,
+  getStoredAiProvider,
+  invokeQualitativeGemini,
+  setStoredAiKey,
+  setStoredAiProvider,
+} from '../../utils/geminiClient';
+import {
+  splitTranscriptIntoChunks,
+  type AiProvider,
+} from '../../utils/geminiQualitativeSpec';
+import { AiProviderIcon, AiProviderSelector } from '../Common/AiProviderSelector';
 
 interface Props {
   lang: Language;
@@ -405,22 +416,31 @@ export const ReportWorkspace: React.FC<Props> = ({
   const [aiProgressStage, setAiProgressStage] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [showKeyBox, setShowKeyBox] = useState(false);
-  const [userGeminiKey, setUserGeminiKey] = useState<string>(() => {
-    try {
-      return sessionStorage.getItem('analyticshub_user_gemini_key') ?? '';
-    } catch {
-      return '';
-    }
-  });
+  const [aiProvider, setAiProvider] = useState<AiProvider>(() => getStoredAiProvider());
+  const [userGeminiKey, setUserGeminiKey] = useState<string>(() =>
+    getStoredAiKey(getStoredAiProvider())
+  );
+
+  useEffect(() => {
+    const syncConfig = () => {
+      const nextProvider = getStoredAiProvider();
+      setAiProvider(nextProvider);
+      setUserGeminiKey(getStoredAiKey(nextProvider));
+    };
+    window.addEventListener(AI_CONFIG_EVENT, syncConfig);
+    return () => window.removeEventListener(AI_CONFIG_EVENT, syncConfig);
+  }, []);
+
+  const handleChangeAiProvider = (nextProvider: AiProvider) => {
+    setAiProvider(nextProvider);
+    setStoredAiProvider(nextProvider);
+    setUserGeminiKey(getStoredAiKey(nextProvider));
+    setAiError(null);
+  };
 
   const handleSaveGeminiKey = (val: string) => {
     setUserGeminiKey(val);
-    try {
-      if (val.trim()) sessionStorage.setItem('analyticshub_user_gemini_key', val.trim());
-      else sessionStorage.removeItem('analyticshub_user_gemini_key');
-    } catch {
-      // ignore
-    }
+    setStoredAiKey(aiProvider, val.trim());
   };
 
   const handleAddAspect = () => {
@@ -535,13 +555,14 @@ export const ReportWorkspace: React.FC<Props> = ({
       setAiProgressPct(52);
       setAiProgressStage(
         lang === 'id'
-          ? `Menulis naskah BAB IV (${degreeLevel.toUpperCase()}) dengan Gemini AI...`
-          : `Writing CHAPTER IV (${degreeLevel}) with Gemini AI...`
+          ? `Menulis naskah BAB IV (${degreeLevel.toUpperCase()}) dengan ${AI_PROVIDER_META[aiProvider].shortName}...`
+          : `Writing CHAPTER IV (${degreeLevel}) with ${AI_PROVIDER_META[aiProvider].shortName}...`
       );
 
       const data = (await invokeQualitativeGemini(
         {
           action: 'write_full_report',
+          provider: aiProvider,
           studyTitle: project.manifest.name,
           researchFocus: project.manifest.description,
           studyProgram: studyProgram.trim() || undefined,
@@ -613,6 +634,7 @@ export const ReportWorkspace: React.FC<Props> = ({
         const cbData = (await invokeQualitativeGemini(
           {
             action: 'generate_codebook',
+            provider: aiProvider,
             studyTitle: project.manifest.name,
             researchFocus: `${project.manifest.description}\n${docOverview}`.trim(),
             studyProgram: studyProgram.trim() || undefined,
@@ -686,6 +708,7 @@ export const ReportWorkspace: React.FC<Props> = ({
             const sugData = (await invokeQualitativeGemini(
               {
                 action: 'code_by_codebook',
+                provider: aiProvider,
                 transcriptText: chunks[cIdx],
                 documentTitle: doc.title,
                 chunkIndex: cIdx,
@@ -751,6 +774,7 @@ export const ReportWorkspace: React.FC<Props> = ({
           const netData = (await invokeQualitativeGemini(
             {
               action: 'build_network',
+              provider: aiProvider,
               studyTitle: project.manifest.name,
               researchFocus: project.manifest.description,
               studyProgram: studyProgram.trim() || undefined,
@@ -835,6 +859,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       const reportData = (await invokeQualitativeGemini(
         {
           action: 'write_full_report',
+          provider: aiProvider,
           studyTitle: project.manifest.name,
           researchFocus: project.manifest.description,
           studyProgram: studyProgram.trim() || undefined,
@@ -1138,15 +1163,15 @@ export const ReportWorkspace: React.FC<Props> = ({
             onClick={handleGenerateWithGemini}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 disabled:opacity-50 whitespace-nowrap"
           >
-            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <AiProviderIcon provider={aiProvider} className="w-3.5 h-3.5 shrink-0" />
             <span>
               {aiLoading
                 ? lang === 'id'
                   ? 'Memproses AI...'
                   : 'Running AI...'
                 : lang === 'id'
-                  ? 'Tulis Bab IV (Gemini AI)'
-                  : 'Write Ch. IV (Gemini AI)'}
+                  ? `Tulis Bab IV (${AI_PROVIDER_META[aiProvider].shortName})`
+                  : `Write Ch. IV (${AI_PROVIDER_META[aiProvider].shortName})`}
             </span>
           </button>
 
@@ -1181,12 +1206,17 @@ export const ReportWorkspace: React.FC<Props> = ({
 
           <button
             type="button"
+            data-testid="btn-report-api-provider"
             onClick={() => setShowKeyBox((v) => !v)}
-            title="Atur API Key Gemini Anda"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            title="Pilih API Provider (Gemini, OpenAI, Claude) & API Key Anda"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap transition-colors ${
+              showKeyBox
+                ? 'border-[#0F766E] bg-teal-50/80 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300'
+                : 'border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
           >
-            <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-            <span className="hidden sm:inline">API Key</span>
+            <AiProviderIcon provider={aiProvider} className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">API: {AI_PROVIDER_META[aiProvider].shortName}</span>
           </button>
 
           <div className="h-5 w-px bg-stone-200 dark:bg-slate-700 mx-0.5" />
@@ -1397,29 +1427,20 @@ export const ReportWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Optional BYOK Key bar & error alert */}
+      {/* Optional BYOK Provider & Key bar */}
       {showKeyBox && (
-        <div className="px-4 py-2.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 flex flex-wrap items-center gap-3 text-xs print:hidden">
-          <span className="font-semibold text-amber-900 dark:text-amber-200">
-            Gemini API Key Pribadi (hanya di sesi browser):
-          </span>
-          <input
-            type="password"
-            value={userGeminiKey}
-            onChange={(e) => handleSaveGeminiKey(e.target.value)}
-            placeholder="AIzaSy..."
-            className="w-72 rounded-md border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-950 px-2.5 py-1 font-mono text-xs"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKeyBox(false)}
-            className="text-[#0F766E] dark:text-teal-400 font-semibold hover:underline"
-          >
-            Selesai
-          </button>
-          <span className="w-full text-[11px] text-amber-800 dark:text-amber-300">
-            Semua data bersifat lokal dan kami tidak menyimpan data Anda. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI.
-          </span>
+        <div className="px-4 py-3 bg-white dark:bg-slate-900 border-b border-stone-200 dark:border-slate-800 print:hidden">
+          <div className="max-w-3xl">
+            <AiProviderSelector
+              provider={aiProvider}
+              apiKey={userGeminiKey}
+              onChangeProvider={handleChangeAiProvider}
+              onChangeApiKey={handleSaveGeminiKey}
+              onClose={() => setShowKeyBox(false)}
+              compact
+              lang={lang}
+            />
+          </div>
         </div>
       )}
 
@@ -1432,7 +1453,7 @@ export const ReportWorkspace: React.FC<Props> = ({
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 font-semibold text-[#0F766E] dark:text-teal-300">
               <span className="w-2 h-2 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-ping" />
-              <span>{aiProgressStage ?? (lang === 'id' ? 'Gemini AI sedang bekerja...' : 'Gemini AI running...')}</span>
+              <span>{aiProgressStage ?? (lang === 'id' ? `${AI_PROVIDER_META[aiProvider].shortName} sedang bekerja...` : `${AI_PROVIDER_META[aiProvider].shortName} running...`)}</span>
             </div>
             <span className="font-mono font-bold text-[#0F766E] dark:text-teal-300 tabular-nums">
               {aiProgressPct}%
