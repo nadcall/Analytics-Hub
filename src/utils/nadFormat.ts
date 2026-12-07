@@ -87,12 +87,15 @@ export function migrateNadProject(
   const manifest: NadManifest = {
     formatVersion: CURRENT_NAD_FORMAT_VERSION,
     app: 'AnalyticsHub',
-    brand: raw.manifest?.brand === 'nothing. by nad' ? 'nothing. by nad' : 'nothink by nad',
+    brand: raw.manifest?.brand === 'nothink by nad' ? 'nothing. by nad' : raw.manifest?.brand || 'nothing. by nad',
     projectId: raw.manifest?.projectId || `nad_${Date.now()}`,
     projectType: raw.manifest?.projectType || 'quantitative',
     name: raw.manifest?.name || 'Proyek Tanpa Judul',
     description: raw.manifest?.description || '',
-    author: raw.manifest?.author || 'Peneliti Lokal',
+    author:
+      raw.manifest?.author && raw.manifest.author !== 'Peneliti Lokal'
+        ? raw.manifest.author
+        : 'Tim Riset',
     createdAt: raw.manifest?.createdAt || now,
     updatedAt: raw.manifest?.updatedAt || now,
     encrypted: Boolean(raw.manifest?.encrypted),
@@ -140,7 +143,10 @@ function buildContainerZip(project: NadProject): JSZip {
     ...project.manifest,
     formatVersion: CURRENT_NAD_FORMAT_VERSION,
     app: 'AnalyticsHub',
-    brand: project.manifest.brand || 'nothink by nad',
+    brand:
+      project.manifest.brand === 'nothink by nad'
+        ? 'nothing. by nad'
+        : project.manifest.brand || 'nothing. by nad',
     updatedAt: new Date().toISOString(),
   };
 

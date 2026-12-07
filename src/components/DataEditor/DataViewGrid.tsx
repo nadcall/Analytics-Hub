@@ -79,7 +79,7 @@ export const DataViewGrid: React.FC<Props> = ({
             />
             <div className="absolute bottom-4 left-5 right-5 text-white">
               <div className="text-[11px] font-medium text-teal-200">
-                {lang === 'id' ? 'Panduan Riset Kuantitatif · nothink by nad' : 'Quantitative Guide · nothink by nad'}
+                {lang === 'id' ? 'Panduan Riset Kuantitatif · nothing. by nad' : 'Quantitative Guide · nothing. by nad'}
               </div>
               <h3 className="font-display text-lg sm:text-xl font-bold mt-0.5">
                 {lang === 'id' ? 'Siapkan Data Penelitian Anda' : 'Prepare Your Research Dataset'}

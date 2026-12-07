@@ -2673,7 +2673,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       />
                       <div className="absolute bottom-4 left-5 right-5 text-white">
                         <div className="text-[11px] font-medium text-teal-200">
-                          {lang === 'id' ? 'Panduan Riset Kualitatif · nothink by nad' : 'Qualitative Guide · nothink by nad'}
+                          {lang === 'id' ? 'Panduan Riset Kualitatif · nothing. by nad' : 'Qualitative Guide · nothing. by nad'}
                         </div>
                         <h2 className="font-display text-lg sm:text-xl font-bold mt-0.5">
                           {lang === 'id' ? 'Mulai Analisis Wawancara & Dokumen' : 'Start Interview & Document Analysis'}

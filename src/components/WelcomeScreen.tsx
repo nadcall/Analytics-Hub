@@ -166,7 +166,7 @@ export const WelcomeScreen: React.FC<Props> = ({
           <span className="font-display text-lg font-bold tracking-tight text-white">
             AnalyticsHub
           </span>
-          <span className="text-xs text-white/70 font-medium">nothink by nad</span>
+          <span className="text-xs text-white/70 font-medium">nothing. by nad</span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -192,11 +192,16 @@ export const WelcomeScreen: React.FC<Props> = ({
 
       {/* Bottom Editorial Anchor (Unboxed Typography Over Photo) */}
       <main className="relative z-10 px-6 sm:px-10 lg:px-14 pb-8 sm:pb-10 pt-12 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
-        <div className="max-w-xl space-y-4 select-text">
+        <motion.div
+          initial={{ opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          className="max-w-xl space-y-4 select-text"
+        >
           <p className="text-xs font-medium text-teal-200 tracking-wide">
             {lang === 'id'
-              ? 'nothink by nad · 100% Lokal di Perangkat'
-              : 'nothink by nad · 100% Local on Device'}
+              ? 'nothing. by nad · 100% Lokal di Perangkat'
+              : 'nothing. by nad · 100% Local on Device'}
           </p>
 
           <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white leading-[1.08] [text-wrap:balance]">
@@ -206,25 +211,31 @@ export const WelcomeScreen: React.FC<Props> = ({
           </h1>
 
           <div className="pt-1 flex flex-wrap items-center gap-3">
-            <button
+            <motion.button
               type="button"
               disabled={busy}
+              whileHover={{ y: -2, scale: 1.015 }}
+              whileTap={{ scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 28 }}
               onClick={handleStart}
               className="inline-flex items-center gap-2.5 px-6 py-3 rounded-lg text-sm font-semibold bg-white text-slate-950 hover:bg-stone-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <span>{lang === 'id' ? 'Mulai Sekarang' : 'Enter Workspace'}</span>
               <ArrowRight className="w-4 h-4" />
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
               disabled={busy}
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 28 }}
               onClick={handleOpenNad}
               className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-sm font-medium text-white border border-white/35 hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               <FolderOpen className="w-4 h-4" />
               <span>{lang === 'id' ? 'Buka File .nad' : 'Open .nad File'}</span>
-            </button>
+            </motion.button>
           </div>
 
           <p className="pt-1 text-xs text-white/75 leading-relaxed max-w-lg">
@@ -232,7 +243,7 @@ export const WelcomeScreen: React.FC<Props> = ({
               ? 'Semua data bersifat lokal dan kami tidak menyimpan data Anda. Pastikan pemahaman Anda dalam penggunaan AI analisis — kami tidak bertanggung jawab apabila data Anda bocor ke layanan AI.'
               : 'All data stays strictly local and we do not store your data. Ensure you understand the risks of AI analysis — we are not responsible if your data leaks to third-party AI services.'}
           </p>
-        </div>
+        </motion.div>
 
         {/* Minimal Photo Scene Switcher */}
         <div className="flex flex-col sm:items-end gap-2.5 shrink-0">

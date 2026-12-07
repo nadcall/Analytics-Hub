@@ -405,12 +405,12 @@ export default function App() {
       manifest: {
         formatVersion: CURRENT_NAD_FORMAT_VERSION,
         app: 'AnalyticsHub',
-        brand: 'nothink by nad',
+        brand: 'nothing. by nad',
         projectId: `nad_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         projectType,
         name,
         description,
-        author: user?.name ?? 'Peneliti Lokal',
+        author: user?.name && user.name !== 'Peneliti Lokal' ? user.name : 'nothing. by nad',
         createdAt: now,
         updatedAt: now,
         encrypted: false,
@@ -564,7 +564,7 @@ export default function App() {
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#FBFBF9] dark:bg-[#0F172A] text-slate-900 dark:text-slate-100">
         <img src="/icon.svg" alt="AnalyticsHub" className="w-12 h-12 rounded-xl mb-4" />
         <div className="font-display text-lg font-bold">AnalyticsHub</div>
-        <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">nothink by nad</div>
+        <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">nothing. by nad</div>
       </div>
     );
   }

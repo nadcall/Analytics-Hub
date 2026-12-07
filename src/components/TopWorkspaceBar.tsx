@@ -85,7 +85,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
           ? lang === 'id'
             ? 'Penyusun Laporan Penelitian'
             : 'Research Report Builder'
-          : 'nothink by nad';
+          : 'nothing. by nad';
 
   return (
     <header className="relative z-30 bg-white dark:bg-slate-900 border-b border-stone-200 dark:border-slate-800 px-3 sm:px-5 h-14 shrink-0 flex items-center justify-between gap-3">
@@ -159,7 +159,7 @@ export const TopWorkspaceBar: React.FC<Props> = ({
         <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span className="font-medium text-[#0F766E] dark:text-teal-300">{moduleQuietLabel}</span>
           <span aria-hidden="true">·</span>
-          <span>nothink by nad</span>
+          <span>nothing. by nad</span>
         </div>
       )}
 
@@ -191,26 +191,30 @@ export const TopWorkspaceBar: React.FC<Props> = ({
           </div>
         )}
 
-        <button
+        <motion.button
           type="button"
           data-testid="btn-open-tutorial"
+          whileHover={{ y: -1 }}
+          whileTap={{ scale: 0.97 }}
           onClick={onOpenTutorial}
           title={lang === 'id' ? 'Mulai Onboarding Interaktif' : 'Start Interactive Onboarding'}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 transition-colors"
         >
           <HelpCircle className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
           <span className="hidden sm:inline">Onboarding</span>
-        </button>
+        </motion.button>
 
-        <button
+        <motion.button
           type="button"
           data-tour="ws-save-nad"
+          whileHover={{ y: -1 }}
+          whileTap={{ scale: 0.97 }}
           onClick={onSaveNad}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59] whitespace-nowrap shrink-0 transition-colors"
         >
           <Save className="w-3.5 h-3.5" />
           <span>{t(lang, 'saveNad')} (.nad)</span>
-        </button>
+        </motion.button>
 
         {/* Compact Overflow Menu for Save As / Encrypt / ZIP Backup */}
         <div className="relative" data-tour="ws-more-menu">

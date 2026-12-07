@@ -112,9 +112,9 @@ export async function signInLocalUser(emailRaw: string, password: string): Promi
 export async function signInLocalGuest(): Promise<UserProfile> {
   const profile: UserProfile = {
     id: 'local_researcher',
-    name: 'Peneliti Lokal',
-    email: 'lokal@analyticshub.nad',
-    institution: 'Ruang Riset Pribadi',
+    name: 'nothing. by nad',
+    email: '',
+    institution: 'Ruang Riset Lokal',
     authProvider: 'local',
     createdAt: new Date().toISOString(),
   };

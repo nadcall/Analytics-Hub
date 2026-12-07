@@ -267,28 +267,30 @@ export const Sidebar: React.FC<Props> = ({
         <div className="pt-1 flex items-center justify-between gap-2 px-1.5">
           {!collapsed && (
             <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">{user.name}</div>
+              <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-200">
+                nothing. by nad
+              </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {user.email}
+                {user.email && user.email !== 'lokal@analyticshub.nad'
+                  ? user.email
+                  : lang === 'id'
+                    ? 'Ruang Riset Lokal'
+                    : 'Local Workspace'}
               </div>
             </div>
           )}
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.06 }}
+            whileTap={{ scale: 0.94 }}
             onClick={onSignOut}
             aria-label={t(lang, 'signOut')}
             title={t(lang, 'signOut')}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 transition-colors"
           >
             <LogOut className="w-4 h-4" />
-          </button>
+          </motion.button>
         </div>
-
-        {!collapsed && (
-          <div className="px-1.5 pt-1 text-[11px] text-slate-400 dark:text-slate-500">
-            nothink by nad
-          </div>
-        )}
       </div>
     </aside>
   );

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   FileText,
   Download,
@@ -33,9 +34,11 @@ import {
   WorkspaceModule,
 } from '../../types/project';
 import {
+  appendMissingEmpiricalSections,
   buildCodeStatsSummaryForAi,
   buildLocalResearchReportDraft,
   computeAutoNetworkLayout,
+  computeCodeByDocumentMatrix,
   computeCodeByGroupMatrix,
   computeCodeCoOccurrence,
   computeCodeFrequencies,
@@ -474,7 +477,8 @@ export const ReportWorkspace: React.FC<Props> = ({
       if (data.reportMarkdown) {
         setAiProgressPct(100);
         setAiProgressStage(lang === 'id' ? 'Naskah BAB IV selesai disusun!' : 'Chapter IV draft completed!');
-        persistDraft(data.reportMarkdown, 'gemini_ai');
+        const enriched = appendMissingEmpiricalSections(data.reportMarkdown, project, lang);
+        persistDraft(enriched, 'gemini_ai');
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -746,7 +750,12 @@ export const ReportWorkspace: React.FC<Props> = ({
             ? 'Full Power AI selesai: Codebook, Koding, Network & Naskah BAB IV siap!'
             : 'Full Power AI completed!'
         );
-        persistDraft(reportData.reportMarkdown, 'gemini_ai');
+        const enriched = appendMissingEmpiricalSections(
+          reportData.reportMarkdown,
+          { ...project, qualitative: workingQual },
+          lang
+        );
+        persistDraft(enriched, 'gemini_ai');
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -769,6 +778,7 @@ export const ReportWorkspace: React.FC<Props> = ({
     const codeFreqs = computeCodeFrequencies(qual);
     const coOccurrence = computeCodeCoOccurrence(qual);
     const groupMatrix = computeCodeByGroupMatrix(qual);
+    const docMatrix = computeCodeByDocumentMatrix(qual);
 
     const linkedCodeIds = new Set<string>();
     for (const rel of qual.relations) {
@@ -904,6 +914,7 @@ export const ReportWorkspace: React.FC<Props> = ({
 
     const maxWordCount = Math.max(1, wordStats.items[0]?.count ?? 1);
     const maxCodeCount = Math.max(1, codeFreqs[0]?.count ?? 1);
+    const totalCodeTags = codeFreqs.reduce((acc, f) => acc + f.count, 0);
     const maxCoOffDiag = Math.max(
       1,
       ...coOccurrence.matrix.flatMap((row, rIdx) =>
@@ -914,16 +925,23 @@ export const ReportWorkspace: React.FC<Props> = ({
       1,
       ...groupMatrix.rows.flatMap((r) => r.countsByGroup)
     );
+    const maxDocCell = Math.max(
+      1,
+      ...docMatrix.rows.flatMap((r) => r.countsByDoc)
+    );
     const hasVisual =
       wordStats.items.length > 0 ||
       codeFreqs.length > 0 ||
       qual.relations.length > 0 ||
-      groupMatrix.groups.length > 0;
+      groupMatrix.groups.length > 0 ||
+      (docMatrix.documents.length > 0 && docMatrix.rows.length > 0);
     return {
       wordStats,
       codeFreqs,
+      totalCodeTags,
       coOccurrence,
       groupMatrix,
+      docMatrix,
       displayNetworkCodes,
       isolatedCodesCount,
       nodePositions,
@@ -934,6 +952,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       maxCodeCount,
       maxCoOffDiag,
       maxGroupCell,
+      maxDocCell,
       hasVisual,
     };
   }, [project.qualitative, lang, reportNetworkAutoLayout, includeIsolatedInReportNet]);
@@ -949,7 +968,8 @@ export const ReportWorkspace: React.FC<Props> = ({
   };
 
   const handleDownloadDocx = async () => {
-    const bytes = await exportResearchReportToDocxBytes(project.manifest.name, draftText);
+    const completeMarkdown = appendMissingEmpiricalSections(draftText, project, lang);
+    const bytes = await exportResearchReportToDocxBytes(project.manifest.name, completeMarkdown);
     const slug = project.manifest.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'laporan';
     triggerBlobDownload(
       bytes,
@@ -1351,7 +1371,10 @@ export const ReportWorkspace: React.FC<Props> = ({
                   {/* 1. Word Count & Code Distribution Charts */}
                   <div className={`grid grid-cols-1 ${viewMode === 'split' ? '2xl:grid-cols-2' : 'lg:grid-cols-2'} gap-5`}>
                     {visualData.wordStats.items.length > 0 && (
-                      <div
+                      <motion.div
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.28 }}
                         data-testid="report-wordcount-chart"
                         className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4"
                       >
@@ -1378,10 +1401,12 @@ export const ReportWorkspace: React.FC<Props> = ({
                                   {w.word}
                                 </span>
                                 <div className="flex-1 h-2.5 rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full transition-all"
+                                  <motion.div
+                                    initial={{ width: 0 }}
+                                    animate={{ width: `${widthPct}%` }}
+                                    transition={{ duration: 0.42, delay: idx * 0.03 }}
+                                    className="h-full rounded-full"
                                     style={{
-                                      width: `${widthPct}%`,
                                       backgroundColor: idx < 3 ? '#0F766E' : '#F59E0B',
                                     }}
                                   />
@@ -1393,61 +1418,95 @@ export const ReportWorkspace: React.FC<Props> = ({
                             );
                           })}
                         </div>
-                      </div>
+                      </motion.div>
                     )}
 
                     {visualData.codeFreqs.length > 0 && (
-                      <div
+                      <motion.div
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.28, delay: 0.05 }}
                         data-testid="report-code-freq-chart"
-                        className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4"
+                        className="rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50/70 dark:bg-slate-950/60 p-4 flex flex-col justify-between gap-3"
                       >
-                        <div className="flex items-center justify-between gap-2 mb-3">
-                          <div className="flex items-center gap-1.5">
-                            <BarChart3 className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
-                            <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">
-                              {lang === 'id' ? 'Grafik Frekuensi Codebook' : 'Code Frequency Chart'}
-                            </h3>
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-3">
+                            <div className="flex items-center gap-1.5">
+                              <BarChart3 className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
+                              <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">
+                                {lang === 'id' ? 'Grafik Frekuensi Codebook' : 'Code Frequency Chart'}
+                              </h3>
+                            </div>
+                            <span className="text-[10px] font-medium text-slate-500 tabular-nums">
+                              {project.qualitative.codes.length} kode · {project.qualitative.quotations.length} kutipan
+                            </span>
                           </div>
-                          <span className="text-[10px] font-medium text-slate-500 tabular-nums">
-                            {project.qualitative.codes.length} kode · {project.qualitative.quotations.length} kutipan
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {visualData.codeFreqs.slice(0, 10).map(({ code, count }) => {
-                            const widthPct =
-                              count > 0
-                                ? Math.max(6, Math.round((count / visualData.maxCodeCount) * 100))
-                                : 0;
-                            return (
-                              <div key={code.id} className="flex items-center gap-2 text-[11px]">
-                                <span
-                                  className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                  style={{ backgroundColor: code.color }}
-                                />
-                                <span className="w-28 truncate font-medium text-slate-700 dark:text-slate-200">
-                                  {code.name}
-                                </span>
-                                <div className="flex-1 h-2.5 rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full transition-all"
-                                    style={{
-                                      width: `${widthPct}%`,
-                                      backgroundColor: code.color,
-                                    }}
+                          <div className="space-y-2">
+                            {visualData.codeFreqs.slice(0, 10).map(({ code, count }, idx) => {
+                              const widthPct =
+                                count > 0
+                                  ? Math.max(6, Math.round((count / visualData.maxCodeCount) * 100))
+                                  : 0;
+                              return (
+                                <div key={code.id} className="flex items-center gap-2 text-[11px]">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                    style={{ backgroundColor: code.color }}
                                   />
+                                  <span className="w-28 truncate font-medium text-slate-700 dark:text-slate-200">
+                                    {code.name}
+                                  </span>
+                                  <div className="flex-1 h-2.5 rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden">
+                                    <motion.div
+                                      initial={{ width: 0 }}
+                                      animate={{ width: `${widthPct}%` }}
+                                      transition={{ duration: 0.42, delay: idx * 0.03 }}
+                                      className="h-full rounded-full"
+                                      style={{
+                                        backgroundColor: code.color,
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="w-12 text-right text-[10px] text-slate-600 dark:text-slate-300 tabular-nums font-semibold">
+                                    {count}x
+                                  </span>
                                 </div>
-                                <span className="w-12 text-right text-[10px] text-slate-600 dark:text-slate-300 tabular-nums font-semibold">
-                                  {count}x
-                                </span>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
+
+                        {visualData.totalCodeTags > 0 && (
+                          <div className="pt-2.5 border-t border-stone-200/80 dark:border-slate-800">
+                            <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
+                              {lang === 'id' ? 'Diagram Proporsi Tema (%)' : 'Theme Proportion Bar (%)'}
+                            </div>
+                            <div className="h-3 w-full rounded-full overflow-hidden flex bg-stone-200 dark:bg-slate-800">
+                              {visualData.codeFreqs
+                                .filter((f) => f.count > 0)
+                                .slice(0, 8)
+                                .map(({ code, count }) => {
+                                  const pct = (count / visualData.totalCodeTags) * 100;
+                                  return (
+                                    <div
+                                      key={code.id}
+                                      title={`${code.name}: ${count}x (${pct.toFixed(1)}%)`}
+                                      style={{
+                                        width: `${pct}%`,
+                                        backgroundColor: code.color,
+                                      }}
+                                      className="h-full border-r border-white/40 last:border-r-0"
+                                    />
+                                  );
+                                })}
+                            </div>
+                          </div>
+                        )}
+                      </motion.div>
                     )}
                   </div>
 
-                  {/* 2. Heatmap Matrices (Code x Document Group & Code x Code Co-Occurrence) */}
+                  {/* 2. Heatmap Matrices (Group, Document & Co-Occurrence) */}
                   {visualData.groupMatrix.groups.length > 0 && visualData.groupMatrix.rows.length > 0 && (
                     <div
                       data-testid="report-group-matrix-heatmap"
@@ -1506,6 +1565,74 @@ export const ReportWorkspace: React.FC<Props> = ({
                                       }}
                                     >
                                       {cnt} ({row.rowPctsByGroup[gIdx]}%)
+                                    </td>
+                                  );
+                                })}
+                                <td className="py-1.5 px-2.5 text-center tabular-nums font-bold text-slate-700 dark:text-slate-200">
+                                  {row.total}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {visualData.docMatrix.documents.length > 0 && visualData.docMatrix.rows.length > 0 && (
+                    <div
+                      data-testid="report-doc-matrix-heatmap"
+                      className="rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950/60 p-4"
+                    >
+                      <div className="flex items-center gap-1.5 mb-3">
+                        <Table2 className="w-4 h-4 text-[#0F766E] dark:text-teal-400" />
+                        <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">
+                          {lang === 'id'
+                            ? 'Heatmap Matriks Kode × Dokumen'
+                            : 'Code × Document Matrix Heatmap'}
+                        </h3>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px] border-collapse">
+                          <thead>
+                            <tr className="border-b border-stone-200 dark:border-slate-700">
+                              <th className="py-1.5 px-2.5 text-left font-bold text-slate-700 dark:text-slate-200">
+                                Kode
+                              </th>
+                              {visualData.docMatrix.documents.slice(0, 6).map((doc) => (
+                                <th
+                                  key={doc.id}
+                                  className="py-1.5 px-2.5 text-center font-bold text-slate-700 dark:text-slate-200 max-w-[120px] truncate"
+                                  title={doc.title}
+                                >
+                                  {doc.title}
+                                </th>
+                              ))}
+                              <th className="py-1.5 px-2.5 text-center font-bold text-slate-500">Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-stone-100 dark:divide-slate-800">
+                            {visualData.docMatrix.rows.map((row) => (
+                              <tr key={row.code.id}>
+                                <td className="py-1.5 px-2.5 font-medium text-slate-800 dark:text-slate-200">
+                                  {row.code.name}
+                                </td>
+                                {visualData.docMatrix.documents.slice(0, 6).map((doc, dIdx) => {
+                                  const cnt = row.countsByDoc[dIdx] ?? 0;
+                                  const intensity = cnt / visualData.maxDocCell;
+                                  return (
+                                    <td
+                                      key={doc.id}
+                                      className="py-1.5 px-2.5 text-center tabular-nums font-semibold rounded-xs"
+                                      style={{
+                                        backgroundColor:
+                                          cnt > 0
+                                            ? `rgba(15, 118, 110, ${0.1 + intensity * 0.42})`
+                                            : undefined,
+                                        color: intensity > 0.65 ? '#ffffff' : undefined,
+                                      }}
+                                    >
+                                      {cnt}
                                     </td>
                                   );
                                 })}

@@ -793,7 +793,7 @@ export async function exportQualitativeToDocxBytes(
   paras.push(makeDocxParagraph(`Laporan Analisis Kualitatif — ${projectName}`, true, 32));
   paras.push(
     makeDocxParagraph(
-      `Dibuat oleh AnalyticsHub (nothink by nad) · ${new Date().toLocaleDateString('id-ID')}`,
+      `Dibuat oleh AnalyticsHub (nothing. by nad) · ${new Date().toLocaleDateString('id-ID')}`,
       false,
       18
     )
@@ -1491,11 +1491,11 @@ export function buildLocalResearchReportDraft(
       lines.push(`**Fokus Aspek Penelitian:** ${aspects.join(' · ')}`);
     }
     lines.push(
-      `*Disusun oleh ${project.manifest.author} · ${new Date().toLocaleDateString('id-ID', {
+      `*Disusun oleh ${project.manifest.author && project.manifest.author !== 'Peneliti Lokal' ? project.manifest.author : 'Tim Riset'} · ${new Date().toLocaleDateString('id-ID', {
         day: '2-digit',
         month: 'long',
         year: 'numeric',
-      })} · AnalyticsHub (nothink by nad)*`
+      })} · AnalyticsHub (nothing. by nad)*`
     );
   } else {
     lines.push(`# CHAPTER IV`);
@@ -1503,7 +1503,9 @@ export function buildLocalResearchReportDraft(
     lines.push(`**Study Title:** ${project.manifest.name}`);
     if (prodi) lines.push(`**Study Program:** ${prodi} *(${degreeLabel})*`);
     if (aspects.length > 0) lines.push(`**Research Aspects:** ${aspects.join(' · ')}`);
-    lines.push(`*Prepared by ${project.manifest.author} · ${new Date().toLocaleDateString('en-US')} · AnalyticsHub (nothink by nad)*`);
+    lines.push(
+      `*Prepared by ${project.manifest.author && project.manifest.author !== 'Peneliti Lokal' ? project.manifest.author : 'Research Team'} · ${new Date().toLocaleDateString('en-US')} · AnalyticsHub (nothing. by nad)*`
+    );
   }
   lines.push('');
 
@@ -1682,14 +1684,19 @@ export function buildLocalResearchReportDraft(
     });
   }
 
-  // Matrices (Code x Document Group + Code x Code Co-Occurrence)
+  // Matrices (Code x Document Group + Code x Document + Code x Code Co-Occurrence)
   const co = computeCodeCoOccurrence(qual);
   const groupMatrix = computeCodeByGroupMatrix(qual);
-  if ((groupMatrix.groups.length > 0 && groupMatrix.rows.length > 0) || co.codes.length >= 2) {
+  const docMatrix = computeCodeByDocumentMatrix(qual);
+  if (
+    (groupMatrix.groups.length > 0 && groupMatrix.rows.length > 0) ||
+    (docMatrix.documents.length > 0 && docMatrix.rows.length > 0) ||
+    co.codes.length >= 2
+  ) {
     lines.push(
       isId
-        ? '### 4.4 Analisis Matriks Perbandingan Grup & Keterikatan Kode'
-        : '### 4.4 Group Comparison Matrix & Code Co-Occurrence Analysis'
+        ? '### 4.4 Analisis Matriks Perbandingan Grup, Dokumen & Keterikatan Kode'
+        : '### 4.4 Group Comparison, Document Matrix & Code Co-Occurrence Analysis'
     );
   }
   if (groupMatrix.groups.length > 0 && groupMatrix.rows.length > 0) {
@@ -1711,6 +1718,29 @@ export function buildLocalResearchReportDraft(
       const cells = row.countsByGroup.map(
         (cnt, idx) => `${cnt} (${row.rowPctsByGroup[idx]}%)`
       );
+      lines.push(`| ${row.code.name} | ${cells.join(' | ')} | ${row.total} |`);
+    }
+    lines.push('');
+  }
+
+  if (docMatrix.documents.length > 0 && docMatrix.rows.length > 0) {
+    lines.push(isId ? '#### Matriks Kode × Dokumen Wawancara' : '#### Code × Document Matrix');
+    lines.push(
+      isId
+        ? 'Distribusi frekuensi kemunculan tiap kode tematik pada masing-masing dokumen atau transkrip penelitian:'
+        : 'Distribution of thematic codes across individual documents:'
+    );
+    lines.push('');
+    const maxDocs = docMatrix.documents.slice(0, 6);
+    const hdr = [
+      isId ? 'Kode' : 'Code',
+      ...maxDocs.map((d) => d.title.slice(0, 22)),
+      'Total',
+    ];
+    lines.push(`| ${hdr.join(' | ')} |`);
+    lines.push(`| ${hdr.map(() => '---').join(' | ')} |`);
+    for (const row of docMatrix.rows) {
+      const cells = maxDocs.map((_, dIdx) => String(row.countsByDoc[dIdx] ?? 0));
       lines.push(`| ${row.code.name} | ${cells.join(' | ')} | ${row.total} |`);
     }
     lines.push('');
@@ -1821,6 +1851,142 @@ export function buildLocalResearchReportDraft(
   return lines.join('\n');
 }
 
+export function appendMissingEmpiricalSections(
+  markdown: string,
+  project: import('../types/project').NadProject,
+  lang: import('../types/project').Language
+): string {
+  const qual = project.qualitative;
+  const isId = lang === 'id';
+  const lower = markdown.toLowerCase();
+  const extra: string[] = [];
+
+  const wordStats = computeWordStats(qual, 15);
+  const hasWordSection =
+    lower.includes('word count') || lower.includes('frekuensi kata') || lower.includes('peringkat | kata');
+  if (!hasWordSection && wordStats.items.length > 0) {
+    extra.push(
+      isId
+        ? '### Lampiran Empiris A: Frekuensi Kata (Word Count Top 15)'
+        : '### Empirical Appendix A: Word Count (Top 15)'
+    );
+    extra.push(
+      isId
+        ? `Total kata bermakna: **${wordStats.totalTokens}** (**${wordStats.uniqueTokens} kosakata unik**).`
+        : `Total meaningful tokens: **${wordStats.totalTokens}** (**${wordStats.uniqueTokens} unique words**).`
+    );
+    extra.push('');
+    extra.push(isId ? '| Peringkat | Kata Kunci | Frekuensi | Proporsi (%) |' : '| Rank | Word | Count | Share (%) |');
+    extra.push('| --- | --- | --- | --- |');
+    wordStats.items.forEach((w, idx) => {
+      extra.push(`| ${idx + 1} | ${w.word} | ${w.count} | ${w.percentage.toFixed(1)}% |`);
+    });
+    extra.push('');
+  }
+
+  const freqs = computeCodeFrequencies(qual);
+  const hasCodeTable =
+    lower.includes('frekuensi kutipan') || lower.includes('distribusi codebook') || lower.includes('kode / kategori');
+  if (!hasCodeTable && freqs.length > 0) {
+    const totalTags = freqs.reduce((acc, f) => acc + f.count, 0);
+    extra.push(
+      isId
+        ? '### Lampiran Empiris B: Chart & Distribusi Frekuensi Codebook'
+        : '### Empirical Appendix B: Codebook Frequency Distribution'
+    );
+    extra.push(
+      isId
+        ? '| Kode / Tema | Frekuensi Kutipan | Proporsi (%) | Definisi |'
+        : '| Code / Theme | Count | Share (%) | Definition |'
+    );
+    extra.push('| --- | --- | --- | --- |');
+    for (const { code, count } of freqs) {
+      const pct = totalTags > 0 ? ((count / totalTags) * 100).toFixed(1) : '0.0';
+      extra.push(`| ${code.name} | ${count} | ${pct}% | ${code.definition || '-'} |`);
+    }
+    extra.push('');
+  }
+
+  const groupMatrix = computeCodeByGroupMatrix(qual);
+  const docMatrix = computeCodeByDocumentMatrix(qual);
+  const co = computeCodeCoOccurrence(qual);
+  const hasMatrix =
+    lower.includes('matriks kode') || lower.includes('ko-okurensi') || lower.includes('co-occurrence matrix');
+  if (!hasMatrix && (groupMatrix.groups.length > 0 || docMatrix.documents.length > 0 || co.codes.length >= 2)) {
+    extra.push(
+      isId
+        ? '### Lampiran Empiris C: Matriks Perbandingan & Ko-okurensi'
+        : '### Empirical Appendix C: Comparison & Co-Occurrence Matrices'
+    );
+    if (groupMatrix.groups.length > 0 && groupMatrix.rows.length > 0) {
+      extra.push(isId ? '#### Matriks Kode × Grup Dokumen' : '#### Code × Group Matrix');
+      const hdr = [isId ? 'Kode' : 'Code', ...groupMatrix.groups.map((g) => g.name), 'Total'];
+      extra.push(`| ${hdr.join(' | ')} |`);
+      extra.push(`| ${hdr.map(() => '---').join(' | ')} |`);
+      for (const row of groupMatrix.rows) {
+        const cells = row.countsByGroup.map((cnt, idx) => `${cnt} (${row.rowPctsByGroup[idx]}%)`);
+        extra.push(`| ${row.code.name} | ${cells.join(' | ')} | ${row.total} |`);
+      }
+      extra.push('');
+    }
+    if (docMatrix.documents.length > 0 && docMatrix.rows.length > 0) {
+      extra.push(isId ? '#### Matriks Kode × Dokumen' : '#### Code × Document Matrix');
+      const maxDocs = docMatrix.documents.slice(0, 6);
+      const hdr = [isId ? 'Kode' : 'Code', ...maxDocs.map((d) => d.title.slice(0, 22)), 'Total'];
+      extra.push(`| ${hdr.join(' | ')} |`);
+      extra.push(`| ${hdr.map(() => '---').join(' | ')} |`);
+      for (const row of docMatrix.rows) {
+        const cells = maxDocs.map((_, dIdx) => String(row.countsByDoc[dIdx] ?? 0));
+        extra.push(`| ${row.code.name} | ${cells.join(' | ')} | ${row.total} |`);
+      }
+      extra.push('');
+    }
+    if (co.codes.length >= 2) {
+      extra.push(isId ? '#### Matriks Ko-okurensi (Code × Code)' : '#### Code × Code Co-Occurrence');
+      const maxCols = co.codes.slice(0, 8);
+      extra.push(`| Kode | ${maxCols.map((c) => c.name).join(' | ')} |`);
+      extra.push(`| --- | ${maxCols.map(() => '---').join(' | ')} |`);
+      for (let i = 0; i < maxCols.length; i++) {
+        const vals = maxCols.map((_, j) => (i === j ? `[${co.matrix[i][j]}]` : String(co.matrix[i][j])));
+        extra.push(`| ${maxCols[i].name} | ${vals.join(' | ')} |`);
+      }
+      extra.push('');
+    }
+  }
+
+  const hasRelations =
+    lower.includes('kode sumber | jenis hubungan') || lower.includes('network view') || lower.includes('model konseptual');
+  if (!hasRelations && qual.relations.length > 0) {
+    extra.push(
+      isId
+        ? '### Lampiran Empiris D: Hubungan Antar-Tema (Network Relations)'
+        : '### Empirical Appendix D: Conceptual Network Relations'
+    );
+    extra.push(
+      isId
+        ? '| Kode Sumber | Jenis Hubungan | Kode Tujuan | Kekuatan | Alasan / Logika Analitik |'
+        : '| Source Code | Relation | Target Code | Strength | Analytic Rationale |'
+    );
+    extra.push('| --- | --- | --- | --- | --- |');
+    for (const rel of qual.relations) {
+      const src = qual.codes.find((c) => c.id === rel.sourceCodeId)?.name ?? rel.sourceCodeId;
+      const tgt = qual.codes.find((c) => c.id === rel.targetCodeId)?.name ?? rel.targetCodeId;
+      const relText = isId ? REPORT_RELATION_LABEL_ID[rel.relation] : rel.relation.replace(/_/g, ' ');
+      const strengthText =
+        rel.strength === 'high'
+          ? isId ? 'Tinggi' : 'High'
+          : rel.strength === 'low'
+            ? isId ? 'Rendah' : 'Low'
+            : isId ? 'Sedang' : 'Medium';
+      extra.push(`| **${src}** | *${relText}* | **${tgt}** | ${strengthText} | ${rel.reason || '-'} |`);
+    }
+    extra.push('');
+  }
+
+  if (extra.length === 0) return markdown;
+  return `${markdown.trimEnd()}\n\n${extra.join('\n')}`;
+}
+
 function makeDocxTable(headers: string[], rows: string[][]): string {
   const colCount = Math.max(1, headers.length);
   const tblBorders = `<w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="0F172A"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/></w:tblBorders>`;
@@ -1890,6 +2056,8 @@ export async function exportResearchReportToDocxBytes(
       blocks.push(makeDocxParagraph(trimmed.slice(5).replace(/\*\*/g, ''), true, 21));
     } else if (trimmed.startsWith('> ')) {
       blocks.push(makeDocxParagraph(`"${trimmed.slice(2).replace(/\*\*/g, '').replace(/\*/g, '')}"`, false, 20));
+    } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      blocks.push(makeDocxParagraph(`• ${trimmed.slice(2).replace(/\*\*/g, '').replace(/\*/g, '')}`, false, 21));
     } else {
       const clean = trimmed.replace(/\*\*/g, '').replace(/\*/g, '');
       blocks.push(makeDocxParagraph(clean, false, 21));
