@@ -183,28 +183,39 @@ export const AiProviderSelector: React.FC<SelectorProps> = ({
 
       {/* API Key Input for active provider */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
             <AiProviderIcon provider={provider} className="w-3.5 h-3.5 shrink-0" />
             <span>
               API Key {meta.label}
             </span>
           </span>
-          <span
-            className={`text-[10px] font-semibold ${
-              apiKey.trim()
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : 'text-amber-700 dark:text-amber-400'
-            }`}
-          >
-            {apiKey.trim()
-              ? lang === 'id'
-                ? 'Kunci sesi aktif'
-                : 'Session key active'
-              : lang === 'id'
-                ? `Belum diisi (${meta.keyPortalName})`
-                : `Not set (${meta.keyPortalName})`}
-          </span>
+          <div className="flex items-center gap-2">
+            <span
+              className={`text-[10px] font-semibold ${
+                apiKey.trim()
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-amber-700 dark:text-amber-400'
+              }`}
+            >
+              {apiKey.trim()
+                ? lang === 'id'
+                  ? `Kunci pribadi aktif (${apiKey.trim().slice(0, 6)}••••)`
+                  : `Personal key active (${apiKey.trim().slice(0, 6)}••••)`
+                : lang === 'id'
+                  ? `Kosong · pakai server default jika ada (${meta.keyPortalName})`
+                  : `Empty · falls back to server default (${meta.keyPortalName})`}
+            </span>
+            {apiKey.trim() && (
+              <button
+                type="button"
+                onClick={() => onChangeApiKey('')}
+                className="text-[10px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+              >
+                {lang === 'id' ? 'Hapus' : 'Clear'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="relative flex items-center">
@@ -228,8 +239,8 @@ export const AiProviderSelector: React.FC<SelectorProps> = ({
 
         <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
           {lang === 'id'
-            ? 'Semua data bersifat lokal. Kunci API hanya disimpan di sesi browser Anda dan tidak disimpan di server atau di file .nad.'
-            : 'All data remains local. Your API key stays only in this browser session and is never stored on our server or in .nad files.'}
+            ? 'Semua data bersifat lokal. Jika kolom di atas diisi, sistem selalu memakai kuota akun Anda sendiri (menimpa kunci bawaan server) dan hanya menyimpannya di sesi tab browser ini.'
+            : 'All data remains local. When filled, your personal key overrides the server default and stays only in this browser tab session.'}
         </p>
       </div>
     </div>

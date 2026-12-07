@@ -183,6 +183,7 @@ async function createApp() {
       req.header('x-user-ai-key')?.trim() ||
       (provider === 'gemini' ? req.header('x-user-gemini-key')?.trim() : '') ||
       '';
+    const keySource: 'user' | 'server' = headerKey ? 'user' : 'server';
     const apiKey = headerKey || resolveServerEnvKey(provider);
 
     if (!apiKey) {
@@ -190,6 +191,7 @@ async function createApp() {
         provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : 'Gemini';
       res.status(400).json({
         error: `API Key ${providerTitle} belum diisi. Masukkan API Key ${providerTitle} Anda di panel AI (kunci hanya disimpan sementara di sesi browser Anda dan tidak disimpan di server).`,
+        keySource,
       });
       return;
     }
@@ -285,14 +287,17 @@ async function createApp() {
           } catch (err) {
             lastErr = err;
             const rawMsg = err instanceof Error ? err.message : String(err);
-            const isSearchUnsupported =
-              attemptWithSearch && /tool|search|grounding|unsupported|400/i.test(rawMsg);
-            if (isSearchUnsupported) {
+            const isSearchUnsupportedOrQuota =
+              attemptWithSearch &&
+              /tool|search|grounding|unsupported|quota|resource_exhausted|429|400/i.test(rawMsg);
+            if (isSearchUnsupportedOrQuota) {
               continue;
             }
             const canRetryNextModel =
               err instanceof SyntaxError ||
-              /503|unavailable|high demand|not found|404|model|unterminated/i.test(rawMsg);
+              /503|429|quota|resource_exhausted|rate_limit|unavailable|high demand|not found|404|model|unterminated/i.test(
+                rawMsg
+              );
             if (!canRetryNextModel) {
               throw err;
             }
@@ -303,9 +308,10 @@ async function createApp() {
 
       throw lastErr;
     } catch (err) {
-      const formatted = formatGeminiErrorMessage(err, provider);
-      res.status(formatted.isKeyError ? 400 : 502).json({
+      const formatted = formatGeminiErrorMessage(err, provider, keySource);
+      res.status(formatted.isKeyError ? 400 : formatted.isQuotaError ? 429 : 502).json({
         error: formatted.message,
+        keySource,
       });
     }
   };

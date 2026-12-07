@@ -591,7 +591,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       }
     } catch (err) {
       const msg = (err as Error).message;
-      if (/api key/i.test(msg)) setShowKeyBox(true);
+      if (/api key|quota|429|kunci/i.test(msg)) setShowKeyBox(true);
       setAiError(msg);
     } finally {
       setTimeout(() => {
@@ -896,7 +896,7 @@ export const ReportWorkspace: React.FC<Props> = ({
       }
     } catch (err) {
       const msg = (err as Error).message;
-      if (/api key/i.test(msg)) setShowKeyBox(true);
+      if (/api key|quota|429|kunci/i.test(msg)) setShowKeyBox(true);
       setAiError(msg);
     } finally {
       setTimeout(() => {
@@ -1208,7 +1208,11 @@ export const ReportWorkspace: React.FC<Props> = ({
             type="button"
             data-testid="btn-report-api-provider"
             onClick={() => setShowKeyBox((v) => !v)}
-            title="Pilih API Provider (Gemini, OpenAI, Claude) & API Key Anda"
+            title={
+              userGeminiKey.trim()
+                ? `API Key ${AI_PROVIDER_META[aiProvider].shortName} pribadi aktif di sesi ini`
+                : `API Key ${AI_PROVIDER_META[aiProvider].shortName} belum diisi (klik untuk mengatur)`
+            }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap transition-colors ${
               showKeyBox
                 ? 'border-[#0F766E] bg-teal-50/80 dark:bg-teal-950/40 text-[#0F766E] dark:text-teal-300'
@@ -1217,6 +1221,11 @@ export const ReportWorkspace: React.FC<Props> = ({
           >
             <AiProviderIcon provider={aiProvider} className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">API: {AI_PROVIDER_META[aiProvider].shortName}</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                userGeminiKey.trim() ? 'bg-emerald-500' : 'bg-amber-400'
+              }`}
+            />
           </button>
 
           <div className="h-5 w-px bg-stone-200 dark:bg-slate-700 mx-0.5" />

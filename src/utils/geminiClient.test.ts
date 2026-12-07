@@ -227,6 +227,22 @@ test('formatGeminiErrorMessage formats OpenAI and Claude key/quota errors accura
   const claudeKeyErr = formatGeminiErrorMessage(new Error('invalid x-api-key'), 'claude');
   assert.equal(claudeKeyErr.isKeyError, true);
   assert.ok(claudeKeyErr.message.includes('Claude'));
+
+  const quotaServerErr = formatGeminiErrorMessage(
+    new Error('You exceeded your current quota, please check your plan and billing details.'),
+    'gemini',
+    'server'
+  );
+  assert.equal(quotaServerErr.isQuotaError, true);
+  assert.ok(quotaServerErr.message.includes('bawaan server'));
+
+  const quotaUserErr = formatGeminiErrorMessage(
+    new Error('You exceeded your current quota, please check your plan and billing details.'),
+    'gemini',
+    'user'
+  );
+  assert.equal(quotaUserErr.isQuotaError, true);
+  assert.ok(quotaUserErr.message.includes('yang Anda masukkan'));
 });
 
 test('invokeQualitativeGemini forwards selected provider (openai/claude) and x-user-ai-key header', async () => {

@@ -626,18 +626,28 @@ const PROVIDER_DISPLAY_NAME: Record<AiProvider, string> = {
 
 export function formatGeminiErrorMessage(
   err: unknown,
-  provider: AiProvider = 'gemini'
-): { isKeyError: boolean; message: string } {
+  provider: AiProvider = 'gemini',
+  keySource?: 'user' | 'server'
+): { isKeyError: boolean; isQuotaError: boolean; message: string } {
   const label = PROVIDER_DISPLAY_NAME[provider] || 'AI';
   let raw = err instanceof Error ? err.message : String(err || `Gagal menghubungi ${label} API.`);
+  let extractedCode: number | undefined;
+  let extractedStatus = '';
+
   for (let pass = 0; pass < 2; pass++) {
     const trimmed = raw.trim();
     if (trimmed.startsWith('{')) {
       try {
         const parsed = JSON.parse(trimmed) as {
-          error?: { message?: string; code?: number; type?: string };
+          error?: { message?: string; code?: number; status?: string; type?: string };
           message?: string;
+          code?: number;
+          status?: string;
         };
+        if (typeof parsed?.error?.code === 'number') extractedCode = parsed.error.code;
+        else if (typeof parsed?.code === 'number') extractedCode = parsed.code;
+        if (typeof parsed?.error?.status === 'string') extractedStatus = parsed.error.status;
+        else if (typeof parsed?.status === 'string') extractedStatus = parsed.status;
         if (parsed?.error?.message) raw = parsed.error.message;
         else if (parsed?.message) raw = parsed.message;
       } catch {
@@ -645,26 +655,58 @@ export function formatGeminiErrorMessage(
       }
     }
   }
+
+  const combined = `${extractedCode ?? ''} ${extractedStatus} ${raw}`;
   const isKeyError =
-    /api key|api_key_invalid|invalid x-api-key|incorrect api key|authentication_error|unauthorized|permission|401|403/i.test(
-      raw
+    extractedCode === 401 ||
+    extractedCode === 403 ||
+    /api key|api_key_invalid|invalid x-api-key|incorrect api key|authentication_error|unauthorized|permission_denied|401|403/i.test(
+      combined
     );
-  const isServerBusy = /503|529|unavailable|high demand|overloaded/i.test(raw);
-  const isRateLimited = /resource_exhausted|rate_limit|insufficient_quota|429/i.test(raw);
+  const isServerBusy =
+    extractedCode === 503 ||
+    extractedCode === 529 ||
+    /503|529|unavailable|high demand|overloaded/i.test(combined);
+  const isRateLimited =
+    extractedCode === 429 ||
+    /exceeded your current quota|current quota|quota|resource_exhausted|rate_limit|insufficient_quota|429/i.test(
+      combined
+    );
+
   if (isKeyError) {
     return {
       isKeyError: true,
-      message: `API Key ${label} tidak valid atau belum memiliki akses. Periksa kembali API Key ${label} Anda.`,
+      isQuotaError: false,
+      message:
+        keySource === 'server'
+          ? `Kunci API ${label} server tidak tersedia/tidak valid. Buka tombol API (${label}) lalu masukkan API Key pribadi Anda.`
+          : `API Key ${label} pribadi Anda tidak valid atau belum memiliki akses. Periksa kembali API Key ${label} Anda.`,
     };
   }
-  if (isServerBusy || isRateLimited) {
-    const codeLabel = isServerBusy ? '503' : '429';
+  if (isRateLimited) {
+    const portalHint =
+      provider === 'openai'
+        ? 'OpenAI Platform'
+        : provider === 'claude'
+          ? 'Anthropic Console'
+          : 'Google AI Studio (aistudio.google.com)';
     return {
       isKeyError: false,
-      message: `Server atau kuota ${label} sedang sibuk/terbatas sementara (${codeLabel}). Silakan coba ulang beberapa saat lagi atau periksa kuota akun ${label}.`,
+      isQuotaError: true,
+      message:
+        keySource === 'server'
+          ? `Kuota API ${label} bawaan server sedang habis (429), sedangkan API Key pribadi Anda di sesi tab ini belum terisi. Klik tombol "API: ${label}" lalu tempel API Key dari akun Anda (atau pilih OpenAI / Claude).`
+          : `Kuota / rate-limit API Key ${label} yang Anda masukkan sedang terlampaui (429). Kemungkinan batas free-tier akun tersebut sedang penuh atau butuh billing aktif di ${portalHint} — coba tunggu 1 menit, gunakan key proyek lain, atau pilih OpenAI / Claude.`,
     };
   }
-  return { isKeyError: false, message: raw };
+  if (isServerBusy) {
+    return {
+      isKeyError: false,
+      isQuotaError: false,
+      message: `Server ${label} sedang sibuk sementara (503). Silakan coba ulang beberapa saat lagi.`,
+    };
+  }
+  return { isKeyError: false, isQuotaError: false, message: raw };
 }
 
 export function safeParseAiJson(

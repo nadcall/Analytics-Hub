@@ -1944,7 +1944,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         );
       }
     } catch (err) {
-      setAiError((err as Error).message);
+      const msg = (err as Error).message;
+      if (/api key|quota|429|kunci/i.test(msg)) setShowAiDrawer(true);
+      setAiError(msg);
     } finally {
       setAiProgressPct(0);
       setAiBatchProgress(null);
@@ -2013,7 +2015,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           : `Analyzed ${qualitative.documents.length} documents: ${collected.length} suggestions found.`
       );
     } catch (err) {
-      setAiError((err as Error).message);
+      const msg = (err as Error).message;
+      if (/api key|quota|429|kunci/i.test(msg)) setShowAiDrawer(true);
+      setAiError(msg);
     } finally {
       setAiProgressPct(0);
       setAiBatchProgress(null);
@@ -2100,7 +2104,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             : `No matching segments found for the current Codebook.`
       );
     } catch (err) {
-      setAiError((err as Error).message);
+      const msg = (err as Error).message;
+      if (/api key|quota|429|kunci/i.test(msg)) setShowAiDrawer(true);
+      setAiError(msg);
     } finally {
       setAiProgressPct(0);
       setAiBatchProgress(null);
@@ -2555,6 +2561,11 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setShowAiDrawer((v) => !v)}
+            title={
+              userGeminiKey.trim()
+                ? `Kunci ${AI_PROVIDER_META[aiProvider].shortName} pribadi aktif di sesi ini`
+                : `Kunci ${AI_PROVIDER_META[aiProvider].shortName} belum diisi`
+            }
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
               showAiDrawer
                 ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
@@ -2567,6 +2578,11 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 ? `Asisten AI · ${AI_PROVIDER_META[aiProvider].shortName}`
                 : `AI · ${AI_PROVIDER_META[aiProvider].shortName}`}
             </span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                userGeminiKey.trim() ? 'bg-emerald-500' : 'bg-amber-400'
+              }`}
+            />
           </button>
 
           {/* Ekspor & Laporan Menu */}

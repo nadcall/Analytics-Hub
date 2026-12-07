@@ -282,23 +282,26 @@ async function executeDirectBrowserAi(
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        const isSearchUnsupported =
-          attemptWithSearch && /tool|search|grounding|unsupported|400/i.test(msg);
-        if (isSearchUnsupported) {
+        const isSearchUnsupportedOrQuota =
+          attemptWithSearch &&
+          /tool|search|grounding|unsupported|quota|resource_exhausted|429|400/i.test(msg);
+        if (isSearchUnsupportedOrQuota) {
           continue;
         }
         const canRetryNextModel =
           err instanceof SyntaxError ||
-          /503|unavailable|high demand|not found|404|model|unterminated/i.test(msg);
+          /503|429|quota|resource_exhausted|rate_limit|unavailable|high demand|not found|404|model|unterminated/i.test(
+            msg
+          );
         if (!canRetryNextModel) {
-          throw new Error(formatGeminiErrorMessage(err, 'gemini').message);
+          throw new Error(formatGeminiErrorMessage(err, 'gemini', 'user').message);
         }
         break;
       }
     }
   }
 
-  throw new Error(formatGeminiErrorMessage(lastErr, 'gemini').message);
+  throw new Error(formatGeminiErrorMessage(lastErr, 'gemini', 'user').message);
 }
 
 /**
