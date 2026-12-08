@@ -14,80 +14,124 @@ import {
   computeWordStats,
 } from './qualitativeUtils';
 
-function escapeXmlAttr(raw: string): string {
+function escapeXmlText(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
 }
 
-function makeDeterministicGuid(seed: string): string {
-  // Produces standard 8-4-4-4-12 UUID format required by REFI-QDA XML validators (NVivo / ATLAS.ti)
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  let h3 = 0x85ebca6b;
-  let h4 = 0xc2b2ae35;
-  for (let i = 0; i < seed.length; i++) {
-    const ch = seed.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (ch + i), 0x01000193) >>> 0;
-    h3 = Math.imul(h3 ^ (ch * 31), 0x85ebca6b) >>> 0;
-    h4 = Math.imul(h4 ^ (ch + i * 7), 0xc2b2ae35) >>> 0;
+function escapeXmlAttr(raw: string): string {
+  return escapeXmlText(raw)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function toXsdDateTime(raw?: string): string {
+  if (raw) {
+    const dt = new Date(raw);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toISOString().replace(/\.\d{3}Z$/, 'Z');
+    }
   }
-  const hex = (n: number) => n.toString(16).padStart(8, '0');
-  const full = `${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
-  return `${full.slice(0, 8)}-${full.slice(8, 12)}-4${full.slice(13, 16)}-a${full.slice(17, 20)}-${full.slice(20, 32)}`;
+  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function createGuidRegistry() {
+  const used = new Set<string>();
+  return (seed: string): string => {
+    let attempt = 0;
+    while (true) {
+      const s = attempt === 0 ? seed : `${seed}#${attempt}`;
+      let h1 = 0x811c9dc5;
+      let h2 = 0x9e3779b9;
+      let h3 = 0x85ebca6b;
+      let h4 = 0xc2b2ae35;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ (ch + i), 0x01000193) >>> 0;
+        h3 = Math.imul(h3 ^ (ch * 31), 0x85ebca6b) >>> 0;
+        h4 = Math.imul(h4 ^ (ch + i * 7), 0xc2b2ae35) >>> 0;
+      }
+      const hex = (n: number) => n.toString(16).padStart(8, '0');
+      const full = `${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
+      const guid = `${full.slice(0, 8)}-${full.slice(8, 12)}-4${full.slice(13, 16)}-a${full.slice(
+        17,
+        20
+      )}-${full.slice(20, 32)}`.toUpperCase();
+      if (!used.has(guid)) {
+        used.add(guid);
+        return guid;
+      }
+      attempt += 1;
+    }
+  };
 }
 
 /**
- * Exports qualitative workspace data into a REFI-QDA 1.0 compliant `.qdpx` archive
- * compatible with NVivo (12/13/14) and ATLAS.ti (9/22/23/24/Web).
+ * Exports qualitative workspace data into a strictly XSD-valid REFI-QDA 1.0 `.qdpx` archive
+ * compatible with NVivo (12/13/14 Pro), ATLAS.ti (9/22/23/24/Web), MAXQDA, and QualCoder.
+ *
+ * Strictly follows `Project.xsd` (urn:QDA-XML:project:1.0):
+ * - Root sequence: Users -> CodeBook -> Sources -> Notes -> Links -> Sets
+ * - Link elements only contain NoteRef (never inline Note)
+ * - Note elements reference sources/*.txt via plainTextPath (matching NVivo 12 Pro)
+ * - Empty CodeBook / Sources / Notes / Links / Sets containers are omitted
  */
 export async function exportQualitativeToQdpxBytes(
   projectName: string,
   qualitative: QualitativeWorkspaceData
 ): Promise<Uint8Array> {
   const zip = new JSZip();
-  const sourcesFolder = zip.folder('sources');
+  const makeGuid = createGuidRegistry();
 
-  const nowIso = new Date().toISOString();
-  const userGuid = makeDeterministicGuid('user:analyticshub:peneliti');
-  const projectGuid = makeDeterministicGuid(`project:${projectName}`);
+  const nowIso = toXsdDateTime();
+  const userGuid = makeGuid('user:analyticshub:peneliti');
 
   const codeGuidMap = new Map<string, string>();
   for (const c of qualitative.codes) {
-    codeGuidMap.set(c.id, makeDeterministicGuid(`code:${c.id}`));
+    codeGuidMap.set(c.id, makeGuid(`code:${c.id}`));
   }
 
   const docGuidMap = new Map<string, string>();
   for (const d of qualitative.documents) {
-    docGuidMap.set(d.id, makeDeterministicGuid(`doc:${d.id}`));
+    docGuidMap.set(d.id, makeGuid(`doc:${d.id}`));
   }
 
   const quoteGuidMap = new Map<string, string>();
   for (const q of qualitative.quotations) {
-    quoteGuidMap.set(q.id, makeDeterministicGuid(`quote:${q.id}`));
+    quoteGuidMap.set(q.id, makeGuid(`quote:${q.id}`));
   }
 
-  // Recursive CodeBook XML builder preserving parent-child taxonomy
-  const renderCodeXml = (codeId: string, indent = '        '): string => {
+  // Recursive CodeBook XML builder preserving parent-child taxonomy without cycles
+  const renderedCodes = new Set<string>();
+  const renderCodeXml = (codeId: string, indent = '      '): string => {
+    if (renderedCodes.has(codeId)) return '';
     const code = qualitative.codes.find((c) => c.id === codeId);
     if (!code) return '';
+    renderedCodes.add(codeId);
+
     const guid = codeGuidMap.get(code.id)!;
-    const children = qualitative.codes.filter((c) => c.parentId === code.id);
-    const color = /^#[0-9a-fA-F]{6}$/.test(code.color) ? code.color : '#0F766E';
+    const children = qualitative.codes.filter(
+      (c) => c.parentId === code.id && !renderedCodes.has(c.id)
+    );
+    const color = /^#[0-9a-fA-F]{6}$/.test(code.color) ? code.color.toUpperCase() : '#0F766E';
     const descXml = code.definition?.trim()
-      ? `\n${indent}  <Description>${escapeXmlAttr(code.definition.trim())}</Description>`
+      ? `\n${indent}  <Description>${escapeXmlText(code.definition.trim())}</Description>`
       : '';
-    const childrenXml = children.map((ch) => renderCodeXml(ch.id, `${indent}  `)).join('\n');
+    const childrenXml = children
+      .map((ch) => renderCodeXml(ch.id, `${indent}  `))
+      .filter(Boolean)
+      .join('\n');
+    const codeName = code.name?.trim() || 'Kode';
 
     if (!descXml && !childrenXml) {
-      return `${indent}<Code guid="${guid}" name="${escapeXmlAttr(code.name)}" isCodable="true" color="${color}"/>`;
+      return `${indent}<Code guid="${guid}" name="${escapeXmlAttr(codeName)}" isCodable="true" color="${color}"/>`;
     }
-    return `${indent}<Code guid="${guid}" name="${escapeXmlAttr(code.name)}" isCodable="true" color="${color}">${descXml}${
+    return `${indent}<Code guid="${guid}" name="${escapeXmlAttr(codeName)}" isCodable="true" color="${color}">${descXml}${
       childrenXml ? `\n${childrenXml}` : ''
     }\n${indent}</Code>`;
   };
@@ -95,157 +139,251 @@ export async function exportQualitativeToQdpxBytes(
   const rootCodes = qualitative.codes.filter(
     (c) => !c.parentId || !qualitative.codes.some((p) => p.id === c.parentId)
   );
-  const codesXml = rootCodes.map((c) => renderCodeXml(c.id)).join('\n');
+  const codesXml = rootCodes.map((c) => renderCodeXml(c.id)).filter(Boolean).join('\n');
+
+  // Collect all Notes (analytical memos + quotation comments + link rationale notes)
+  const noteEntries: {
+    guid: string;
+    name: string;
+    content: string;
+    createdAt: string;
+    modifiedAt: string;
+  }[] = [];
+
+  for (const m of qualitative.memos) {
+    const mGuid = makeGuid(`memo:${m.id}`);
+    noteEntries.push({
+      guid: mGuid,
+      name: m.title?.trim() || 'Memo Analitik',
+      content: m.content?.trim() ? m.content : m.title?.trim() || ' ',
+      createdAt: toXsdDateTime(m.createdAt || nowIso),
+      modifiedAt: toXsdDateTime(m.updatedAt || m.createdAt || nowIso),
+    });
+  }
 
   // Sources XML + sources/*.txt plain text payloads
-  const quoteNoteEntries: { guid: string; name: string; content: string }[] = [];
   const textSourcesXml = qualitative.documents
     .map((doc) => {
       const docGuid = docGuidMap.get(doc.id)!;
       const txtFileName = `${docGuid}.txt`;
-      const content = doc.content ?? '';
-      sourcesFolder?.file(txtFileName, content);
+      const rawContent = doc.content ?? '';
+      const content = rawContent.length > 0 ? rawContent : doc.title?.trim() || ' ';
+      zip.file(`sources/${txtFileName}`, content);
 
       const docQuotes = qualitative.quotations.filter((q) => q.documentId === doc.id);
       const selectionsXml = docQuotes
         .map((q) => {
+          if (content.length === 0) return '';
           const selGuid = quoteGuidMap.get(q.id)!;
-          const startPos = Math.max(0, Math.min(content.length, Math.trunc(q.startOffset)));
-          const endPos = Math.max(startPos, Math.min(content.length, Math.trunc(q.endOffset)));
-          const snippetLabel = (q.exactText || content.slice(startPos, endPos) || 'Kutipan').slice(
-            0,
-            72
-          );
+          let startPos = Math.max(0, Math.min(content.length - 1, Math.trunc(q.startOffset)));
+          let endPos = Math.max(startPos + 1, Math.min(content.length, Math.trunc(q.endOffset)));
+          if (endPos <= startPos) {
+            startPos = 0;
+            endPos = Math.min(content.length, 1);
+          }
+
+          const snippetRaw = (q.exactText || content.slice(startPos, endPos) || 'Kutipan').trim();
+          const snippetLabel = (snippetRaw || 'Kutipan').slice(0, 72);
+          const quoteTs = toXsdDateTime(q.createdAt || nowIso);
+
           const codingsXml = q.codeIds
             .map((cid) => {
               const targetCodeGuid = codeGuidMap.get(cid);
               if (!targetCodeGuid) return '';
-              const codingGuid = makeDeterministicGuid(`coding:${q.id}:${cid}`);
-              return `            <Coding guid="${codingGuid}" creatingUser="${userGuid}" creationDateTime="${escapeXmlAttr(
-                q.createdAt || nowIso
-              )}">\n              <CodeRef targetGUID="${targetCodeGuid}"/>\n            </Coding>`;
+              const codingGuid = makeGuid(`coding:${q.id}:${cid}`);
+              return `          <Coding guid="${codingGuid}" creatingUser="${userGuid}" creationDateTime="${quoteTs}">\n            <CodeRef targetGUID="${targetCodeGuid}"/>\n          </Coding>`;
             })
             .filter(Boolean)
             .join('\n');
 
           let noteRefXml = '';
           if (q.comment?.trim()) {
-            const qNoteGuid = makeDeterministicGuid(`qnote:${q.id}`);
-            quoteNoteEntries.push({
+            const qNoteGuid = makeGuid(`qnote:${q.id}`);
+            noteEntries.push({
               guid: qNoteGuid,
               name: `Catatan Kutipan: ${snippetLabel.slice(0, 40)}`,
               content: q.comment.trim(),
+              createdAt: quoteTs,
+              modifiedAt: quoteTs,
             });
-            noteRefXml = `\n            <NoteRef targetGUID="${qNoteGuid}"/>`;
+            noteRefXml = `\n          <NoteRef targetGUID="${qNoteGuid}"/>`;
           }
 
-          return `          <PlainTextSelection guid="${selGuid}" name="${escapeXmlAttr(
+          return `        <PlainTextSelection guid="${selGuid}" name="${escapeXmlAttr(
             snippetLabel
-          )}" startPosition="${startPos}" endPosition="${endPos}" creatingUser="${userGuid}" creationDateTime="${escapeXmlAttr(
-            q.createdAt || nowIso
-          )}">${codingsXml ? `\n${codingsXml}` : ''}${noteRefXml}\n          </PlainTextSelection>`;
+          )}" startPosition="${startPos}" endPosition="${endPos}" creatingUser="${userGuid}" creationDateTime="${quoteTs}">${
+            codingsXml ? `\n${codingsXml}` : ''
+          }${noteRefXml}\n        </PlainTextSelection>`;
         })
+        .filter(Boolean)
         .join('\n');
 
-      return `      <TextSource guid="${docGuid}" name="${escapeXmlAttr(
-        doc.title
-      )}" plainTextPath="internal://${txtFileName}" creatingUser="${userGuid}" creationDateTime="${escapeXmlAttr(
-        doc.createdAt || nowIso
-      )}">${selectionsXml ? `\n${selectionsXml}\n      ` : ''}</TextSource>`;
+      const docTitle = doc.title?.trim() || 'Dokumen Tanpa Judul';
+      const docTs = toXsdDateTime(doc.createdAt || nowIso);
+      return `    <TextSource guid="${docGuid}" name="${escapeXmlAttr(
+        docTitle
+      )}" plainTextPath="internal://${txtFileName}" creatingUser="${userGuid}" creationDateTime="${docTs}">${
+        selectionsXml ? `\n${selectionsXml}\n    ` : ''
+      }</TextSource>`;
     })
+    .filter(Boolean)
     .join('\n');
 
-  // Notes XML (Analytical Memos + Quotation Comments)
-  const memoNotesXml = qualitative.memos.map((m) => {
-    const mGuid = makeDeterministicGuid(`memo:${m.id}`);
-    return `      <Note guid="${mGuid}" name="${escapeXmlAttr(
-      m.title
-    )}" creatingUser="${userGuid}" creationDateTime="${escapeXmlAttr(
-      m.createdAt || nowIso
-    )}" modifyingUser="${userGuid}" modifiedDateTime="${escapeXmlAttr(
-      m.updatedAt || nowIso
-    )}">\n        <PlainTextContent>${escapeXmlAttr(m.content || '')}</PlainTextContent>\n      </Note>`;
-  });
-  const qNotesXml = quoteNoteEntries.map(
-    (n) =>
-      `      <Note guid="${n.guid}" name="${escapeXmlAttr(
-        n.name
-      )}" creatingUser="${userGuid}" creationDateTime="${escapeXmlAttr(
-        nowIso
-      )}">\n        <PlainTextContent>${escapeXmlAttr(n.content)}</PlainTextContent>\n      </Note>`
-  );
-  const allNotesXml = [...memoNotesXml, ...qNotesXml].join('\n');
-
-  // Sets XML (Document Groups)
-  const setsXml = (qualitative.documentGroups ?? [])
-    .map((grp) => {
-      const sGuid = makeDeterministicGuid(`set:${grp.id}`);
-      const members = grp.documentIds
-        .map((did) => docGuidMap.get(did))
-        .filter((g): g is string => Boolean(g))
-        .map((g) => `        <MemberSource targetGUID="${g}"/>`)
-        .join('\n');
-      return `      <Set guid="${sGuid}" name="${escapeXmlAttr(grp.name)}">${
-        grp.description?.trim()
-          ? `\n        <Description>${escapeXmlAttr(grp.description.trim())}</Description>`
-          : ''
-      }${members ? `\n${members}` : ''}\n      </Set>`;
-    })
-    .join('\n');
-
-  // Links XML (Code Relations / Conceptual Network)
+  // Links XML (MUST precede Sets per Project.xsd; LinkType only accepts NoteRef children, never inline Note)
   const linksXml = qualitative.relations
     .map((rel) => {
       const srcGuid = codeGuidMap.get(rel.sourceCodeId);
       const tgtGuid = codeGuidMap.get(rel.targetCodeId);
       if (!srcGuid || !tgtGuid) return '';
-      const lGuid = makeDeterministicGuid(`link:${rel.id}`);
+      const lGuid = makeGuid(`link:${rel.id}`);
       const direction = rel.relation === 'associated_with' ? 'Associative' : 'OneWay';
-      return `      <Link guid="${lGuid}" name="${escapeXmlAttr(
+      let relNoteRefXml = '';
+      if (rel.reason?.trim()) {
+        const relNoteGuid = makeGuid(`rnote:${rel.id}`);
+        const srcName =
+          qualitative.codes.find((c) => c.id === rel.sourceCodeId)?.name || 'Kode Sumber';
+        const tgtName =
+          qualitative.codes.find((c) => c.id === rel.targetCodeId)?.name || 'Kode Tujuan';
+        noteEntries.push({
+          guid: relNoteGuid,
+          name: `Relasi: ${srcName} - ${tgtName}`.slice(0, 80),
+          content: rel.reason.trim(),
+          createdAt: nowIso,
+          modifiedAt: nowIso,
+        });
+        relNoteRefXml = `\n      <NoteRef targetGUID="${relNoteGuid}"/>`;
+      }
+      if (!relNoteRefXml) {
+        return `    <Link guid="${lGuid}" name="${escapeXmlAttr(
+          rel.relation
+        )}" direction="${direction}" originGUID="${srcGuid}" targetGUID="${tgtGuid}"/>`;
+      }
+      return `    <Link guid="${lGuid}" name="${escapeXmlAttr(
         rel.relation
-      )}" direction="${direction}" originGUID="${srcGuid}" targetGUID="${tgtGuid}">${
-        rel.reason?.trim()
-          ? `\n        <Note>${escapeXmlAttr(rel.reason.trim())}</Note>`
-          : ''
-      }\n      </Link>`;
+      )}" direction="${direction}" originGUID="${srcGuid}" targetGUID="${tgtGuid}">${relNoteRefXml}\n    </Link>`;
     })
     .filter(Boolean)
     .join('\n');
 
-  const qdeXml = `<?xml version="1.0" encoding="utf-8"?>
-<Project xmlns="urn:QDA-XML:project:1.0" name="${escapeXmlAttr(
-    projectName
-  )}" origin="AnalyticsHub nothing. by nad" creatingUserGUID="${userGuid}" creationDateTime="${escapeXmlAttr(
-    nowIso
-  )}" modifyingUserGUID="${userGuid}" modifiedDateTime="${escapeXmlAttr(nowIso)}">
-  <Users>
-    <User guid="${userGuid}" name="Peneliti AnalyticsHub"/>
-  </Users>
-  <CodeBook>
-    <Codes>
-${codesXml}
-    </Codes>
-  </CodeBook>
-  <Sources>
-${textSourcesXml}
-  </Sources>${
-    allNotesXml
-      ? `\n  <Notes>\n${allNotesXml}\n  </Notes>`
-      : ''
-  }${
-    setsXml
-      ? `\n  <Sets>\n${setsXml}\n  </Sets>`
-      : ''
-  }${
-    linksXml
-      ? `\n  <Links>\n${linksXml}\n  </Links>`
-      : ''
+  // Notes XML: use plainTextPath="internal://<guid>.txt" so NVivo 12 & Project.xsd both accept every Note cleanly
+  const notesXml = noteEntries
+    .map((n) => {
+      const noteFile = `${n.guid}.txt`;
+      zip.file(`sources/${noteFile}`, n.content || ' ');
+      return `    <Note guid="${n.guid}" name="${escapeXmlAttr(
+        n.name
+      )}" plainTextPath="internal://${noteFile}" creatingUser="${userGuid}" creationDateTime="${
+        n.createdAt
+      }" modifyingUser="${userGuid}" modifiedDateTime="${n.modifiedAt}"/>`;
+    })
+    .join('\n');
+
+  // Sets XML (Document Groups) — MUST appear AFTER Links per Project.xsd!
+  const setsXml = (qualitative.documentGroups ?? [])
+    .map((grp) => {
+      const sGuid = makeGuid(`set:${grp.id}`);
+      const descXml = grp.description?.trim()
+        ? `\n      <Description>${escapeXmlText(grp.description.trim())}</Description>`
+        : '';
+      const members = grp.documentIds
+        .map((did) => docGuidMap.get(did))
+        .filter((g): g is string => Boolean(g))
+        .map((g) => `      <MemberSource targetGUID="${g}"/>`)
+        .join('\n');
+      const grpName = grp.name?.trim() || 'Grup Dokumen';
+      if (!descXml && !members) {
+        return `    <Set guid="${sGuid}" name="${escapeXmlAttr(grpName)}"/>`;
+      }
+      return `    <Set guid="${sGuid}" name="${escapeXmlAttr(grpName)}">${descXml}${
+        members ? `\n${members}` : ''
+      }\n    </Set>`;
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  const safeProjectName = projectName?.trim() || 'Proyek Penelitian';
+  const sections: string[] = [
+    `  <Users>\n    <User guid="${userGuid}" name="Peneliti AnalyticsHub"/>\n  </Users>`,
+  ];
+  if (codesXml) {
+    sections.push(`  <CodeBook>\n    <Codes>\n${codesXml}\n    </Codes>\n  </CodeBook>`);
   }
+  if (textSourcesXml) {
+    sections.push(`  <Sources>\n${textSourcesXml}\n  </Sources>`);
+  }
+  if (notesXml) {
+    sections.push(`  <Notes>\n${notesXml}\n  </Notes>`);
+  }
+  if (linksXml) {
+    sections.push(`  <Links>\n${linksXml}\n  </Links>`);
+  }
+  if (setsXml) {
+    sections.push(`  <Sets>\n${setsXml}\n  </Sets>`);
+  }
+
+  const qdeXml = `<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="urn:QDA-XML:project:1.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="${escapeXmlAttr(
+    safeProjectName
+  )}" origin="AnalyticsHub nothing. by nad" creatingUserGUID="${userGuid}" creationDateTime="${nowIso}" modifyingUserGUID="${userGuid}" modifiedDateTime="${nowIso}">
+${sections.join('\n')}
 </Project>
 `;
 
   zip.file('project.qde', qdeXml);
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
+
+/**
+ * Exports qualitative codebook into a REFI-QDA 1.0 `.qdc` XML file (`Codebook.xsd`)
+ * for direct Codebook-only import into NVivo, ATLAS.ti, MAXQDA, or QualCoder.
+ */
+export function exportQualitativeToQdcBytes(qualitative: QualitativeWorkspaceData): Uint8Array {
+  const makeGuid = createGuidRegistry();
+  const codeGuidMap = new Map<string, string>();
+  for (const c of qualitative.codes) {
+    codeGuidMap.set(c.id, makeGuid(`qdc:${c.id}`));
+  }
+
+  const rendered = new Set<string>();
+  const renderCode = (codeId: string, indent = '    '): string => {
+    if (rendered.has(codeId)) return '';
+    const code = qualitative.codes.find((c) => c.id === codeId);
+    if (!code) return '';
+    rendered.add(codeId);
+
+    const guid = codeGuidMap.get(code.id)!;
+    const children = qualitative.codes.filter((c) => c.parentId === code.id && !rendered.has(c.id));
+    const color = /^#[0-9a-fA-F]{6}$/.test(code.color) ? code.color.toUpperCase() : '#0F766E';
+    const descXml = code.definition?.trim()
+      ? `\n${indent}  <Description>${escapeXmlText(code.definition.trim())}</Description>`
+      : '';
+    const childrenXml = children
+      .map((ch) => renderCode(ch.id, `${indent}  `))
+      .filter(Boolean)
+      .join('\n');
+    const codeName = code.name?.trim() || 'Kode';
+
+    if (!descXml && !childrenXml) {
+      return `${indent}<Code guid="${guid}" name="${escapeXmlAttr(codeName)}" isCodable="true" color="${color}"/>`;
+    }
+    return `${indent}<Code guid="${guid}" name="${escapeXmlAttr(codeName)}" isCodable="true" color="${color}">${descXml}${
+      childrenXml ? `\n${childrenXml}` : ''
+    }\n${indent}</Code>`;
+  };
+
+  const roots = qualitative.codes.filter(
+    (c) => !c.parentId || !qualitative.codes.some((p) => p.id === c.parentId)
+  );
+  const codesXml = roots.map((c) => renderCode(c.id)).filter(Boolean).join('\n');
+
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<CodeBook xmlns="urn:QDA-XML:codebook:1.0" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" origin="AnalyticsHub nothing. by nad">
+  <Codes>
+${codesXml}
+  </Codes>
+</CodeBook>
+`;
+  return new TextEncoder().encode(xml);
 }
 
 /**

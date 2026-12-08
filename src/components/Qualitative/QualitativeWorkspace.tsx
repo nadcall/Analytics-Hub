@@ -70,6 +70,7 @@ import {
 } from '../../utils/qualitativeUtils';
 import {
   exportQualitativeToFullXlsxBytes,
+  exportQualitativeToQdcBytes,
   exportQualitativeToQdpxBytes,
   exportQualitativeToSpssSavBytes,
   parseSubtitleTranscriptText,
@@ -2707,7 +2708,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setOpenExportMenu(false)} />
                 <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs">
-                  <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     CAQDAS · NVivo & ATLAS.ti
                   </div>
                   <button
@@ -2721,7 +2722,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         'application/zip'
                       );
                       setStatusMessage(
-                        'Paket proyek REFI-QDA (.qdpx) siap dibuka langsung di NVivo dan ATLAS.ti.'
+                        'Paket proyek REFI-QDA (.qdpx) selesai diunduh. Di NVivo 12 Pro: buka File → Open → Browse lalu pilih format REFI-QDA Project (*.qdpx).'
                       );
                     }}
                     className="w-full px-3.5 py-2 text-left flex items-start gap-2.5 hover:bg-teal-50 dark:hover:bg-teal-950/30"
@@ -2732,7 +2733,33 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         NVivo / ATLAS.ti (.qdpx)
                       </div>
                       <div className="text-[10px] text-slate-500">
-                        Standar REFI-QDA: codebook, kutipan, relasi &amp; memo
+                        Proyek utuh REFI-QDA 1.0: dokumen, kode, kutipan &amp; memo
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenExportMenu(false);
+                      const bytes = exportQualitativeToQdcBytes(qualitative);
+                      triggerBlobDownload(
+                        bytes,
+                        `${projectName}_codebook_refi.qdc`,
+                        'application/xml'
+                      );
+                      setStatusMessage(
+                        'Codebook REFI-QDA (.qdc) siap diimpor langsung lewat menu Import Codebook di NVivo / ATLAS.ti.'
+                      );
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-start gap-2.5 hover:bg-teal-50 dark:hover:bg-teal-950/30"
+                  >
+                    <Tag className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                        Codebook NVivo / ATLAS.ti (.qdc)
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Hierarki kode &amp; definisi berstandar REFI-QDA Codebook
                       </div>
                     </div>
                   </button>

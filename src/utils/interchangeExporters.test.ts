@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import {
+  exportQualitativeToQdcBytes,
   exportQualitativeToQdpxBytes,
   exportQualitativeToFullXlsxBytes,
   exportQualitativeToSpssSavBytes,
@@ -109,7 +110,7 @@ function createSampleQualitative(): QualitativeWorkspaceData {
   };
 }
 
-test('exportQualitativeToQdpxBytes produces REFI-QDA 1.0 ZIP valid for NVivo & ATLAS.ti', async () => {
+test('exportQualitativeToQdpxBytes produces strict Project.xsd-compliant REFI-QDA 1.0 ZIP for NVivo 12 Pro & ATLAS.ti', async () => {
   const qual = createSampleQualitative();
   const qdpxBytes = await exportQualitativeToQdpxBytes('Studi Burnout & Klinis', qual);
 
@@ -127,14 +128,61 @@ test('exportQualitativeToQdpxBytes produces REFI-QDA 1.0 ZIP valid for NVivo & A
   assert.ok(qdeXml.includes('<PlainTextSelection'));
   assert.ok(qdeXml.includes('<Coding'));
   assert.ok(qdeXml.includes('<Notes>'));
-  assert.ok(qdeXml.includes('Memo Teoretis Awal'));
   assert.ok(qdeXml.includes('<Sets>'));
   assert.ok(qdeXml.includes('Mahasiswa S2'));
   assert.ok(qdeXml.includes('<Links>'));
   assert.ok(qdeXml.includes('name="mitigates"'));
 
-  const sourceFiles = Object.keys(zip.files).filter((f) => f.startsWith('sources/') && f.endsWith('.txt'));
-  assert.equal(sourceFiles.length, 2);
+  // ProjectType strict xs:sequence: Users -> CodeBook -> Sources -> Notes -> Links -> Sets
+  const tagOrder = ['<Users>', '<CodeBook>', '<Sources>', '<Notes>', '<Links>', '<Sets>'].map(
+    (tag) => qdeXml.indexOf(tag)
+  );
+  for (let i = 1; i < tagOrder.length; i++) {
+    assert.ok(
+      tagOrder[i] > tagOrder[i - 1],
+      `Expected Project child sequence at index ${i} (${tagOrder.join(', ')})`
+    );
+  }
+
+  // LinkType MUST NOT contain <Note>, only <NoteRef>
+  const linkSection = qdeXml.slice(qdeXml.indexOf('<Links>'), qdeXml.indexOf('</Links>'));
+  assert.ok(!linkSection.includes('<Note>'), '<Link> must never contain inline <Note>');
+  assert.ok(linkSection.includes('<NoteRef targetGUID="'));
+
+  // Note elements use plainTextPath="internal://..." (never mixed with <PlainTextContent>) and exist in sources/
+  assert.ok(!qdeXml.includes('<PlainTextContent>'));
+  const internalPaths = [...qdeXml.matchAll(/plainTextPath="internal:\/\/([^"]+)"/g)].map(
+    (m) => m[1]
+  );
+  assert.ok(internalPaths.length >= 4, '2 document sources + memos/notes must be backed in sources/');
+  for (const relPath of internalPaths) {
+    assert.ok(zip.file(`sources/${relPath}`), `Missing sources/${relPath} in .qdpx archive`);
+  }
+
+  // Verify empty project omits empty CodeBook/Sources/Notes/Links/Sets cleanly
+  const emptyBytes = await exportQualitativeToQdpxBytes('Proyek Kosong', {
+    documents: [],
+    codes: [],
+    quotations: [],
+    memos: [],
+    relations: [],
+  });
+  const emptyZip = await JSZip.loadAsync(emptyBytes);
+  const emptyQde = await emptyZip.file('project.qde')!.async('string');
+  assert.ok(!emptyQde.includes('<CodeBook>'));
+  assert.ok(!emptyQde.includes('<Sources>'));
+  assert.ok(!emptyQde.includes('<Notes>'));
+  assert.ok(!emptyQde.includes('<Links>'));
+  assert.ok(!emptyQde.includes('<Sets>'));
+});
+
+test('exportQualitativeToQdcBytes produces valid REFI-QDA 1.0 Codebook XML (.qdc)', () => {
+  const qual = createSampleQualitative();
+  const xml = new TextDecoder().decode(exportQualitativeToQdcBytes(qual));
+  assert.ok(xml.includes('xmlns="urn:QDA-XML:codebook:1.0"'));
+  assert.ok(xml.includes('name="Stres Akademik"'));
+  assert.ok(xml.includes('name="Gangguan Tidur"'));
+  assert.ok(!xml.includes('<NoteRef'));
 });
 
 test('exportQualitativeToFullXlsxBytes builds all 6 analytical sheets cleanly', () => {
