@@ -548,6 +548,7 @@ ATURAN FORMAT WAJIB:
               contents,
               config: {
                 systemInstruction,
+                maxOutputTokens: 16384,
                 ...(isGemini4
                   ? {
                       thinkingConfig: {

@@ -828,7 +828,250 @@ export function formatGeminiErrorMessage(
       message: `Server ${label} sedang sibuk sementara (503). Silakan coba ulang beberapa saat lagi.`,
     };
   }
+  const isJsonParseErr =
+    err instanceof SyntaxError ||
+    /in JSON at position|Expected ',' or ']'|Unterminated string|Unexpected end of JSON|Unexpected token/i.test(
+      raw
+    );
+  if (isJsonParseErr) {
+    return {
+      isKeyError: false,
+      isQuotaError: false,
+      message: `Respons JSON dari ${label} terpotong atau tidak lengkap karena teks terlalu panjang. Silakan coba jalankan ulang proses ini (atau ganti model/provider di panel API).`,
+    };
+  }
   return { isKeyError: false, isQuotaError: false, message: raw };
+}
+
+function normalizeAndRepairJson(raw: string): string {
+  // Character-level state machine that:
+  // 1) Escapes raw control characters (\n, \r, \t) inside string literals
+  // 2) Inserts missing commas between adjacent values/array elements or object properties
+  // 3) Strips trailing commas before } or ]
+  const out: string[] = [];
+  const stack: ('{' | '[')[] = [];
+  let inString = false;
+  let escaped = false;
+  let expectingCommaOrClose = false;
+  let lastWordBuf = '';
+
+  const flushWordBoundary = () => {
+    if (lastWordBuf) {
+      if (lastWordBuf === 'true' || lastWordBuf === 'false' || lastWordBuf === 'null' || /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(lastWordBuf)) {
+        expectingCommaOrClose = true;
+      }
+      lastWordBuf = '';
+    }
+  };
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out.push(ch);
+        escaped = false;
+      } else if (ch === '\\') {
+        out.push(ch);
+        escaped = true;
+      } else if (ch === '"') {
+        out.push(ch);
+        inString = false;
+        expectingCommaOrClose = true;
+      } else if (ch === '\n') {
+        out.push('\\n');
+      } else if (ch === '\r') {
+        out.push('\\r');
+      } else if (ch === '\t') {
+        out.push('\\t');
+      } else {
+        out.push(ch);
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      flushWordBoundary();
+      out.push(ch);
+      continue;
+    }
+
+    if (ch === ',' || ch === ':') {
+      flushWordBoundary();
+      // Drop duplicate comma or trailing comma immediately preceding } or ]
+      if (ch === ',') {
+        let k = i + 1;
+        while (k < raw.length && /\s/.test(raw[k])) k++;
+        if (k < raw.length && (raw[k] === ']' || raw[k] === '}')) {
+          expectingCommaOrClose = false;
+          continue;
+        }
+      }
+      out.push(ch);
+      expectingCommaOrClose = false;
+      continue;
+    }
+
+    if (ch === '}' || ch === ']') {
+      flushWordBoundary();
+      // Remove any trailing comma already emitted before this closing bracket
+      for (let p = out.length - 1; p >= 0; p--) {
+        if (/\s/.test(out[p])) continue;
+        if (out[p] === ',') out[p] = '';
+        break;
+      }
+      out.push(ch);
+      stack.pop();
+      expectingCommaOrClose = stack.length > 0;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[' || ch === '"') {
+      flushWordBoundary();
+      if (expectingCommaOrClose && stack.length > 0) {
+        out.push(',');
+        expectingCommaOrClose = false;
+      }
+      out.push(ch);
+      if (ch === '{' || ch === '[') {
+        stack.push(ch);
+        expectingCommaOrClose = false;
+      } else {
+        inString = true;
+      }
+      continue;
+    }
+
+    // Primitive literal character (number, true, false, null)
+    if (expectingCommaOrClose && !lastWordBuf && stack.length > 0) {
+      out.push(',');
+      expectingCommaOrClose = false;
+    }
+    lastWordBuf += ch;
+    out.push(ch);
+  }
+
+  return out.join('');
+}
+
+function recoverTruncatedJson(repaired: string): string | null {
+  // Scan repaired JSON to find stack state at the end and trim back to last safe boundary if cut off
+  const stack: ('{' | '[')[] = [];
+  let inString = false;
+  let escaped = false;
+  let lastCompleteElemEnd = -1;
+
+  for (let i = 0; i < repaired.length; i++) {
+    const ch = repaired[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      stack.pop();
+      // If we just closed an object/array inside an outer array or root object, remember it
+      if (stack.length >= 1) {
+        lastCompleteElemEnd = i + 1;
+      }
+    }
+  }
+
+  if (!inString && stack.length === 0) return null;
+
+  let base =
+    lastCompleteElemEnd > 0
+      ? repaired.slice(0, lastCompleteElemEnd)
+      : repaired.replace(/,\s*$/, '');
+
+  // Recompute remaining unclosed stack on `base`
+  const remStack: ('{' | '[')[] = [];
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < base.length; i++) {
+    const ch = base[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') remStack.push(ch);
+    else if (ch === '}' || ch === ']') remStack.pop();
+  }
+
+  if (inString) {
+    base += '"';
+  }
+  base = base.replace(/,\s*$/, '');
+  while (remStack.length > 0) {
+    const open = remStack.pop();
+    base += open === '{' ? '}' : ']';
+  }
+  return base;
+}
+
+function escapeUnescapedInnerQuotes(raw: string): string {
+  const out: string[] = [];
+  let inString = false;
+  let escaped = false;
+  let expectKeyOrValue = true;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out.push(ch);
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out.push(ch);
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        // Look ahead past whitespace to see if this legitimately closes the string
+        let k = i + 1;
+        while (k < raw.length && (raw[k] === ' ' || raw[k] === '\t' || raw[k] === '\n' || raw[k] === '\r')) {
+          k++;
+        }
+        const nextSig = k < raw.length ? raw[k] : '';
+        const isLegitClose =
+          nextSig === '' ||
+          nextSig === ',' ||
+          nextSig === ':' ||
+          nextSig === '}' ||
+          nextSig === ']';
+        if (isLegitClose) {
+          out.push('"');
+          inString = false;
+          expectKeyOrValue = false;
+        } else {
+          // Unescaped inner quote inside verbatim quote text
+          out.push('\\"');
+        }
+        continue;
+      }
+      out.push(ch);
+      continue;
+    }
+
+    out.push(ch);
+    if (ch === '"' && expectKeyOrValue) {
+      inString = true;
+    } else if (ch === '{' || ch === '[' || ch === ',' || ch === ':') {
+      expectKeyOrValue = true;
+    } else if (ch === '}' || ch === ']') {
+      expectKeyOrValue = false;
+    }
+  }
+  return out.join('');
 }
 
 export function safeParseAiJson(
@@ -843,15 +1086,39 @@ export function safeParseAiJson(
   } else if (cleaned.startsWith('```')) {
     cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
   }
-  try {
-    return JSON.parse(cleaned) as Record<string, unknown>;
-  } catch (firstErr) {
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      const sliced = cleaned.slice(firstBrace, lastBrace + 1);
-      return JSON.parse(sliced) as Record<string, unknown>;
+
+  const tryParseCandidate = (candidate: string): Record<string, unknown> | null => {
+    try {
+      return JSON.parse(candidate) as Record<string, unknown>;
+    } catch {
+      return null;
     }
-    throw firstErr;
+  };
+
+  const direct = tryParseCandidate(cleaned);
+  if (direct) return direct;
+
+  const firstBrace = cleaned.indexOf('{');
+  const candidateFromBrace = firstBrace !== -1 ? cleaned.slice(firstBrace) : cleaned;
+  const lastBrace = candidateFromBrace.lastIndexOf('}');
+  if (lastBrace > 0) {
+    const slicedOk = tryParseCandidate(candidateFromBrace.slice(0, lastBrace + 1));
+    if (slicedOk) return slicedOk;
   }
+
+  for (const variant of [candidateFromBrace, escapeUnescapedInnerQuotes(candidateFromBrace)]) {
+    const repaired = normalizeAndRepairJson(variant);
+    const parsedRepaired = tryParseCandidate(repaired);
+    if (parsedRepaired) return parsedRepaired;
+
+    const recovered = recoverTruncatedJson(repaired);
+    if (recovered) {
+      const parsedRecovered = tryParseCandidate(recovered);
+      if (parsedRecovered) return parsedRecovered;
+    }
+  }
+
+  return JSON.parse(cleaned) as Record<string, unknown>;
 }
+
+

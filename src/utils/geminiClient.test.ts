@@ -304,3 +304,39 @@ test('buildQualitativeGeminiRequest builds classify_cases prompt and schema for 
   assert.ok(okRes.request?.responseSchema?.properties?.cases);
   assert.ok(okRes.request?.responseSchema?.properties?.groups);
 });
+
+test('safeParseAiJson recovers from missing commas, trailing commas, unescaped inner quotes, and truncated arrays', () => {
+  // 1. Missing comma between array items + trailing comma
+  const missingComma = `{
+    "suggestions": [
+      {"codeName": "Stres", "exactQuote": "lelah sekali"}
+      {"codeName": "Koping", "exactQuote": "cari dukungan"},
+    ]
+  }`;
+  const res1 = safeParseAiJson(missingComma) as { suggestions: { codeName: string }[] };
+  assert.equal(res1.suggestions.length, 2);
+  assert.equal(res1.suggestions[1].codeName, 'Koping');
+
+  // 2. Truncated output mid-array after previous complete item
+  const truncated = `{
+    "suggestions": [
+      {"codeName": "Stres", "exactQuote": "tugas menumpuk"},
+      {"codeName": "Insomnia", "exactQuote": "tidak bisa tidur`;
+  const res2 = safeParseAiJson(truncated) as { suggestions: { codeName: string }[] };
+  assert.equal(res2.suggestions.length, 1);
+  assert.equal(res2.suggestions[0].codeName, 'Stres');
+
+  // 3. Unescaped double quotes inside verbatim quote text
+  const innerQuotes = `{"suggestions":[{"codeName":"Komunikasi","exactQuote":"Dosen bilang "perbaiki bab empat" kemarin"}]}`;
+  const res3 = safeParseAiJson(innerQuotes) as { suggestions: { exactQuote: string }[] };
+  assert.equal(res3.suggestions.length, 1);
+  assert.ok(res3.suggestions[0].exactQuote.includes('perbaiki bab empat'));
+
+  // 4. Friendly error message when JSON SyntaxError cannot be parsed
+  const fmt = formatGeminiErrorMessage(
+    new SyntaxError("Expected ',' or ']' after array element in JSON at position 23227 (line 38 column 8)"),
+    'gemini'
+  );
+  assert.ok(fmt.message.includes('terpotong atau tidak lengkap'));
+});
+
