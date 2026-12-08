@@ -10,6 +10,7 @@ export type QualitativeAiAction =
   | 'generate_codebook'
   | 'group_codebook'
   | 'build_network'
+  | 'classify_cases'
   | 'write_full_report';
 
 export interface CodebookDetailInput {
@@ -39,6 +40,13 @@ export interface QualitativeAiPayload {
   researchFocus?: string;
   keywords?: string[];
   documentsSummary?: string;
+  documentsForClassification?: {
+    id: string;
+    title: string;
+    sourceType: string;
+    existingAttributes?: Record<string, string | undefined>;
+    excerpt: string;
+  }[];
   relationsSummary?: string;
   memosSummary?: string;
   quantAnalysesSummary?: string;
@@ -124,12 +132,123 @@ export function buildQualitativeGeminiRequest(
     researchFocus,
     keywords,
     documentsSummary,
+    documentsForClassification,
     relationsSummary,
     memosSummary,
     quantAnalysesSummary,
     includeRecentResearch,
     literatureContext,
   } = payload;
+
+  if (action === 'classify_cases') {
+    const docsList = Array.isArray(documentsForClassification)
+      ? documentsForClassification.filter((d) => d && (d.title || d.excerpt))
+      : [];
+    if (docsList.length === 0 && !documentsSummary?.trim()) {
+      return { error: 'Minimal perlu 1 dokumen untuk diklasifikasikan ke dalam Case Classification.' };
+    }
+
+    const formattedDocs =
+      docsList.length > 0
+        ? docsList
+            .map((d, idx) => {
+              const attrPairs = Object.entries(d.existingAttributes ?? {})
+                .filter(([, v]) => Boolean(v && String(v).trim()))
+                .map(([k, v]) => `${k}=${v}`)
+                .join(', ');
+              return `[${idx + 1}] Judul Dokumen: "${d.title}" (Sumber: ${d.sourceType})${
+                attrPairs ? ` | Atribut Awal: ${attrPairs}` : ''
+              }\nCuplikan Isi:\n${String(d.excerpt ?? '').slice(0, 1800)}`;
+            })
+            .join('\n\n---\n\n')
+        : documentsSummary!.slice(0, 16000);
+
+    const cleanAspects = Array.isArray(researchAspects)
+      ? researchAspects.map((a) => String(a).trim()).filter(Boolean)
+      : [];
+
+    return {
+      request: {
+        contents: [
+          `Tugas: Lakukan **Case Classification & Pengelompokan Dokumen Otomatis** (ala NVivo Case Classification / ATLAS.ti Document Groups) terhadap seluruh dokumen berikut.`,
+          studyTitle?.trim() ? `Judul Penelitian: "${studyTitle.trim()}"` : '',
+          studyProgram?.trim() ? `Program Studi / Keilmuan: ${studyProgram.trim()}` : '',
+          degreeLevel ? `Jenjang Akademik: ${degreeLevel.toUpperCase()}` : '',
+          cleanAspects.length > 0 ? `Aspek Penelitian: ${cleanAspects.join(', ')}` : '',
+          `DAFTAR DOKUMEN KORPUS (${docsList.length || 'ringkasan'} dokumen):\n${formattedDocs}`,
+          `ATURAN KETAT KLASIFIKASI KASUS & GRUP DOKUMEN:
+1. Untuk SETIAP dokumen di atas, identifikasi profil kasusnya secara akurat dalam objek array "cases":
+   - "documentTitle": WAJIB persis sama dengan judul dokumen aslinya.
+   - "caseClassification": Kategori klasifikasi kasus yang singkat & jelas (mis. "Mahasiswa S2", "Responden Kunci", "Tenaga Pendidik", "Informan Orang Tua", "Dokumen Kebijakan", dll.).
+   - "participant": Nama / inisial narasumber atau sumber bila terdeteksi (mis. "Narasumber 1 / Ibu Sari").
+   - "role": Peran / status / profesi narasumber atau jenis dokumen.
+   - "location": Lokasi / instansi / unit asal bila ada di teks (kosongkan jika tidak disebutkan, jangan mengarang).
+   - "attributes": Array atribut demografis/kontekstual relevan (mis. key: "gender", "jenjang", "semester", "kelompok_usia", "pengalaman", "kategori", dll. dengan value terukur dari teks).
+2. Kelompokkan dokumen-dokumen tersebut ke dalam 2 hingga 6 "groups" (Grup Dokumen / Case Classification Groups) yang bermakna untuk perbandingan lintas-kelompok (Code × Group Matrix & Bab IV), misalnya berdasarkan peran, kategori responden, jenis kelamin, jenjang, lokasi, atau karakteristik topik:
+   - "groupName": Nama grup yang ringkas (2–4 kata).
+   - "classificationName": Nama dimensi klasifikasinya (mis. "Peran Informan", "Jenis Kelamin", "Status Akademik", "Kategori Sumber").
+   - "description": 1 kalimat ringkas kriteria pengelompokan.
+   - "color": Kode hex warna rapi (mis. "#0F766E", "#B45309", "#4F46E5", "#BE123C").
+   - "documentTitles": Array berisi "documentTitle" persis dari dokumen yang termasuk dalam grup tersebut.`,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        systemInstruction:
+          `Anda adalah pakar metodologi kualitatif ahli NVivo Case Classification & ATLAS.ti Document Grouping${
+            studyProgram?.trim() ? ` bidang ${studyProgram.trim()}` : ''
+          }. Ekstrak atribut kasus nyata dari teks dokumen secara akurat tanpa mengarang fakta, dan kelompokkan dokumen ke dalam grup klasifikasi yang sangat berguna untuk analisis komparatif.`,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            cases: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  documentTitle: { type: Type.STRING },
+                  caseClassification: { type: Type.STRING },
+                  participant: { type: Type.STRING },
+                  role: { type: Type.STRING },
+                  location: { type: Type.STRING },
+                  attributes: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        key: { type: Type.STRING },
+                        value: { type: Type.STRING },
+                      },
+                      required: ['key', 'value'],
+                    },
+                  },
+                },
+                required: ['documentTitle', 'caseClassification'],
+              },
+            },
+            groups: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  groupName: { type: Type.STRING },
+                  classificationName: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  color: { type: Type.STRING },
+                  documentTitles: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: ['groupName', 'documentTitles'],
+              },
+            },
+          },
+          required: ['cases', 'groups'],
+        },
+        emptyJsonFallback: { cases: [], groups: [] },
+      },
+    };
+  }
 
   if (action === 'build_network') {
     if (!existingCodes || existingCodes.length < 2) {

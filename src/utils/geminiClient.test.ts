@@ -276,5 +276,31 @@ test('invokeQualitativeGemini forwards selected provider (openai/claude) and x-u
   }
 });
 
+test('buildQualitativeGeminiRequest builds classify_cases prompt and schema for Case Classification & Groups', () => {
+  const errRes = buildQualitativeGeminiRequest({
+    action: 'classify_cases',
+    documentsForClassification: [],
+  });
+  assert.ok(errRes.error);
 
-
+  const okRes = buildQualitativeGeminiRequest({
+    action: 'classify_cases',
+    studyTitle: 'Burnout Mahasiswa S2',
+    studyProgram: 'Psikologi Klinis',
+    degreeLevel: 'tesis',
+    documentsForClassification: [
+      {
+        id: 'd1',
+        title: 'Wawancara R1 - Dina',
+        sourceType: 'interview',
+        excerpt: 'Narasumber: Dina\nPeran: Mahasiswa S2 Semester 4\nLokasi: Yogyakarta\nTugas tesis cukup berat.',
+      },
+    ],
+  });
+  assert.equal(okRes.error, undefined);
+  assert.ok(okRes.request?.contents.includes('Case Classification'));
+  assert.ok(okRes.request?.contents.includes('Wawancara R1 - Dina'));
+  assert.ok(okRes.request?.contents.includes('Psikologi Klinis'));
+  assert.ok(okRes.request?.responseSchema?.properties?.cases);
+  assert.ok(okRes.request?.responseSchema?.properties?.groups);
+});

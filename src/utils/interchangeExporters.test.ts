@@ -234,3 +234,47 @@ test('parseSubtitleTranscriptText converts .srt and .vtt into clean timestamped 
   assert.ok(out.includes('[00:00:06] Narasumber: Beban tugas akhir cukup menguras energi.'));
   assert.ok(!out.includes('<i>'));
 });
+
+test('Case Classification attributes & group classifications export cleanly to .qdpx, .xlsx, and .sav', async () => {
+  const qual = createSampleQualitative();
+  qual.documents[0].attributes = {
+    caseClassification: 'Mahasiswa S2',
+    participant: 'Dina',
+    role: 'Mahasiswa Akhir',
+    location: 'Bandung',
+    gender: 'Perempuan',
+  };
+  qual.documents[1].attributes = {
+    caseClassification: 'Tenaga Pendidik',
+    participant: 'Pak Budi',
+    role: 'Dosen',
+    location: 'Jakarta',
+    gender: 'Laki-laki',
+  };
+  qual.documentGroups![0].classificationName = 'Status Akademik';
+
+  const qdpxBytes = await exportQualitativeToQdpxBytes('Studi Kasus Klasifikasi', qual);
+  const zip = await JSZip.loadAsync(qdpxBytes);
+  const qdeXml = await zip.file('project.qde')!.async('string');
+  assert.ok(qdeXml.includes('Klasifikasi: Status Akademik'));
+  assert.ok(qdeXml.includes('Klasifikasi Kasus &amp; Atribut Dokumen'));
+
+  const xlsxBytes = exportQualitativeToFullXlsxBytes(qual);
+  const wb = XLSX.read(xlsxBytes, { type: 'array' });
+  assert.ok(wb.SheetNames.includes('Klasifikasi_Kasus'));
+  const caseSheet = XLSX.utils.sheet_to_json(wb.Sheets.Klasifikasi_Kasus) as Record<string, unknown>[];
+  assert.equal(caseSheet.length, 2);
+  assert.equal(caseSheet[0].Klasifikasi_Kasus, 'Mahasiswa S2');
+  assert.equal(caseSheet[0].gender, 'Perempuan');
+
+  const savBytes = exportQualitativeToSpssSavBytes('Kasus', qual);
+  const parsed = parseSpssSav(savBytes.buffer as ArrayBuffer);
+  // Base 5 + case_class, case_role, case_loc, attr_gender (4) + 3 codebook columns = 12
+  assert.equal(parsed.variables.length, 12);
+  const caseVar = parsed.variables.find((v) => v.label === 'Klasifikasi Kasus');
+  const genderVar = parsed.variables.find((v) => v.label === 'Atribut Kasus: gender');
+  assert.ok(caseVar && genderVar);
+  assert.equal(parsed.rows[0][caseVar.name], 'Mahasiswa S2');
+  assert.equal(parsed.rows[1][genderVar.name], 'Laki-laki');
+});
+

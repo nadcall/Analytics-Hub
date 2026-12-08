@@ -41,6 +41,7 @@ export interface QualDocument {
   pageTexts?: string[];
   createdAt: string;
   attributes: {
+    caseClassification?: string;
     participant?: string;
     role?: string;
     location?: string;
@@ -84,6 +85,7 @@ export interface QualDocumentGroup {
   id: string;
   name: string;
   color: string;
+  classificationName?: string;
   description?: string;
   documentIds: string[];
 }

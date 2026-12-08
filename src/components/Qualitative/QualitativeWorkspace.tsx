@@ -38,6 +38,8 @@ import {
   GitBranch,
   LayoutGrid,
   GraduationCap,
+  Sparkles,
+  Tags,
 } from 'lucide-react';
 import {
   Language,
@@ -52,7 +54,9 @@ import {
   WorkspaceModule,
 } from '../../types/project';
 import {
+  applyAiCaseClassificationToQualitative,
   buildCodeStatsSummaryForAi,
+  buildDocumentsForCaseClassification,
   computeAutoNetworkLayout,
   computeCodeByDocumentMatrix,
   computeCodeByGroupMatrix,
@@ -65,8 +69,10 @@ import {
   exportQualitativeToDocxBytes,
   extractTextFromUploadedDocument,
   findSpeakerUtteranceSpans,
+  inferLocalCaseClassifications,
   inferLocalCodeRelations,
   parseCodebookFile,
+  type AiCaseClassificationResult,
 } from '../../utils/qualitativeUtils';
 import {
   exportQualitativeToFullXlsxBytes,
@@ -307,14 +313,18 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [relReasonInput, setRelReasonInput] = useState<string>('');
   const [relStrengthInput, setRelStrengthInput] = useState<'high' | 'medium' | 'low'>('medium');
 
-  // Document Groups ("Grup Dokumen" e.g. Laki-laki vs Perempuan)
+  // Document Groups & Case Classifications ("Grup Dokumen & Klasifikasi Kasus")
   const [activeDocGroupFilter, setActiveDocGroupFilter] = useState<string>('all');
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [groupNameInput, setGroupNameInput] = useState('');
+  const [groupClassificationInput, setGroupClassificationInput] = useState('');
   const [groupColorInput, setGroupColorInput] = useState(CODE_PALETTE[2]);
   const [groupDescInput, setGroupDescInput] = useState('');
   const [groupDocIdsInput, setGroupDocIdsInput] = useState<string[]>([]);
+  const [showCasePanel, setShowCasePanel] = useState(false);
+  const [newCaseAttrKey, setNewCaseAttrKey] = useState('');
+  const [newCaseAttrVal, setNewCaseAttrVal] = useState('');
 
   // Matrix, Charts & Hierarchy Explorer (custom shapes & colors)
   const [matrixViewMode, setMatrixViewMode] = useState<'code_x_code' | 'code_x_group' | 'code_x_doc'>('code_x_code');
@@ -1494,6 +1504,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const openCreateGroupModal = () => {
     setEditingGroupId(null);
     setGroupNameInput('');
+    setGroupClassificationInput('');
     setGroupColorInput(CODE_PALETTE[documentGroups.length % CODE_PALETTE.length]);
     setGroupDescInput('');
     setGroupDocIdsInput([]);
@@ -1503,6 +1514,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const openEditGroupModal = (grp: QualDocumentGroup) => {
     setEditingGroupId(grp.id);
     setGroupNameInput(grp.name);
+    setGroupClassificationInput(grp.classificationName ?? '');
     setGroupColorInput(grp.color);
     setGroupDescInput(grp.description ?? '');
     setGroupDocIdsInput([...grp.documentIds]);
@@ -1519,6 +1531,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         nextGroups[idx] = {
           ...nextGroups[idx],
           name: groupNameInput.trim(),
+          classificationName: groupClassificationInput.trim() || undefined,
           color: groupColorInput,
           description: groupDescInput.trim() || undefined,
           documentIds: groupDocIdsInput,
@@ -1528,6 +1541,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       const created: QualDocumentGroup = {
         id: `dgrp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         name: groupNameInput.trim(),
+        classificationName: groupClassificationInput.trim() || undefined,
         color: groupColorInput,
         description: groupDescInput.trim() || undefined,
         documentIds: groupDocIdsInput,
@@ -1547,6 +1561,57 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       ...qualitative,
       documentGroups: documentGroups.filter((g) => g.id !== grpId),
     });
+  };
+
+  const updateActiveDocAttributes = (
+    patch: Record<string, string | undefined>
+  ) => {
+    if (!activeDoc) return;
+    const nextAttrs = { ...activeDoc.attributes };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || v === '') {
+        delete nextAttrs[k];
+      } else {
+        nextAttrs[k] = v;
+      }
+    }
+    onUpdateQualitative({
+      ...qualitative,
+      documents: qualitative.documents.map((d) =>
+        d.id === activeDoc.id ? { ...d, attributes: nextAttrs } : d
+      ),
+    });
+  };
+
+  const toggleActiveDocGroupMembership = (grpId: string) => {
+    if (!activeDoc) return;
+    const nextGroups = documentGroups.map((g) => {
+      if (g.id !== grpId) return g;
+      const exists = g.documentIds.includes(activeDoc.id);
+      return {
+        ...g,
+        documentIds: exists
+          ? g.documentIds.filter((id) => id !== activeDoc.id)
+          : [...g.documentIds, activeDoc.id],
+      };
+    });
+    onUpdateQualitative({
+      ...qualitative,
+      documentGroups: nextGroups,
+    });
+  };
+
+  const handleLocalQuickClassifyCases = () => {
+    if (qualitative.documents.length === 0) return;
+    const inferred = inferLocalCaseClassifications(qualitative);
+    const { nextQualitative, classifiedCount, groupsCount } =
+      applyAiCaseClassificationToQualitative(qualitative, inferred);
+    onUpdateQualitative(nextQualitative);
+    setStatusMessage(
+      lang === 'id'
+        ? `Klasifikasi Kasus lokal selesai: ${classifiedCount} dokumen diperbarui ke ${groupsCount} grup klasifikasi.`
+        : `Local case classification complete: ${classifiedCount} docs mapped to ${groupsCount} groups.`
+    );
   };
 
   const handleAddRelation = (e: React.FormEvent) => {
@@ -1676,6 +1741,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       | 'generate_codebook'
       | 'group_codebook'
       | 'build_network'
+      | 'classify_cases'
   ) => {
     setAiError(null);
     setAiBatchProgress(
@@ -1844,6 +1910,45 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       ]
         .filter(Boolean)
         .join(' — ');
+
+      if (action === 'classify_cases') {
+        if (qualitative.documents.length === 0) {
+          throw new Error('Minimal perlu 1 dokumen untuk melakukan Klasifikasi Kasus otomatis.');
+        }
+        setAiProgressPct(38);
+        setAiBatchProgress(
+          lang === 'id'
+            ? `Menganalisis ${qualitative.documents.length} dokumen untuk Case Classification & Grup Otomatis...`
+            : `Classifying ${qualitative.documents.length} documents into Cases & Groups...`
+        );
+        const caseData = (await invokeQualitativeGemini(
+          {
+            action: 'classify_cases',
+            provider: aiProvider,
+            studyTitle: aiStudyTitle.trim() || projectName,
+            studyProgram: aiStudyProgram.trim() || qualitative.studyProgram || undefined,
+            degreeLevel: aiDegreeLevel,
+            researchAspects: qualitative.researchAspects,
+            documentsForClassification: buildDocumentsForCaseClassification(qualitative.documents),
+          },
+          userGeminiKey
+        )) as AiCaseClassificationResult;
+
+        const effectiveResult =
+          (caseData.cases?.length ?? 0) > 0
+            ? caseData
+            : inferLocalCaseClassifications(qualitative);
+        const { nextQualitative, classifiedCount, groupsCount } =
+          applyAiCaseClassificationToQualitative(qualitative, effectiveResult);
+        onUpdateQualitative(nextQualitative);
+        setAiProgressPct(100);
+        setStatusMessage(
+          lang === 'id'
+            ? `Case Classification selesai: ${classifiedCount} dokumen diklasifikasi ke ${groupsCount} grup kasus otomatis.`
+            : `Case Classification done: ${classifiedCount} documents grouped into ${groupsCount} case groups.`
+        );
+        return;
+      }
 
       const data = (await invokeQualitativeGemini(
         {
@@ -2916,8 +3021,8 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 type="button"
                 onClick={openCreateGroupModal}
                 data-testid="add-doc-group-btn"
-                title="Buat grup dokumen untuk membandingkan kategori narasumber (mis. Laki-laki vs Perempuan)"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-[#0F766E] dark:text-teal-300 hover:bg-teal-100/70"
+                title="Kelola grup dokumen & Case Classification (manual atau otomatis AI)"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-[#0F766E] dark:text-teal-300 hover:bg-teal-100/70 shrink-0"
               >
                 <Users className="w-3 h-3" />
                 <span>+ Grup</span>
@@ -3039,6 +3144,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                 : ''}
                             {qCount} kutipan
                           </span>
+                          {doc.attributes.caseClassification && (
+                            <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[9px] font-semibold">
+                              <Tags className="w-2.5 h-2.5" />
+                              {doc.attributes.caseClassification}
+                            </span>
+                          )}
                           {docGrps.map((g) => (
                             <span
                               key={g.id}
@@ -3305,9 +3416,17 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   {/* Document Header */}
                   <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                        {activeDoc.title}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                          {activeDoc.title}
+                        </h2>
+                        {activeDoc.attributes.caseClassification && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                            <Tags className="w-3 h-3" />
+                            <span>{activeDoc.attributes.caseClassification}</span>
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {activeDoc.attributes.participant
                           ? `Narasumber: ${activeDoc.attributes.participant}`
@@ -3320,6 +3439,20 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="toggle-case-classifier-btn"
+                        onClick={() => setShowCasePanel((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                          showCasePanel
+                            ? 'border-indigo-600 bg-indigo-600 text-white'
+                            : 'border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100/80'
+                        }`}
+                      >
+                        <Tags className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Klasifikasi Kasus' : 'Case Classification'}</span>
+                      </button>
+
                       <button
                         type="button"
                         data-testid="toggle-speaker-classifier-btn"
@@ -3368,6 +3501,221 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       </span>
                     </div>
                   </div>
+
+                  {/* CASE CLASSIFICATION & DOCUMENT ATTRIBUTES PANEL */}
+                  {showCasePanel && (
+                    <div
+                      data-testid="case-classification-panel"
+                      className="rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 p-4 space-y-3 shadow-xs text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 dark:border-slate-800 pb-2.5">
+                        <div>
+                          <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Tags className="w-3.5 h-3.5 text-indigo-600" />
+                            <span>Klasifikasi Kasus &amp; Atribut Dokumen (Case Classification)</span>
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Kelompokkan dokumen ke kategori kasus, lengkapi atribut responden, atau gunakan AI untuk mengklasifikasikan semua dokumen secara otomatis.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={aiLoading || qualitative.documents.length === 0}
+                            onClick={() => callGeminiQualitative('classify_cases')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Auto Klasifikasi Kasus (AI)</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={qualitative.documents.length === 0}
+                            onClick={handleLocalQuickClassifyCases}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800"
+                          >
+                            <span>Ekstrak Lokal Cepat</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowCasePanel(false)}
+                            aria-label="Tutup panel klasifikasi kasus"
+                            className="p-1 rounded text-slate-400 hover:bg-stone-100 dark:hover:bg-slate-800"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Klasifikasi Kasus (Case Type)
+                          </label>
+                          <input
+                            type="text"
+                            value={activeDoc.attributes.caseClassification ?? ''}
+                            onChange={(e) =>
+                              updateActiveDocAttributes({ caseClassification: e.target.value })
+                            }
+                            placeholder="Mis. Mahasiswa S2, Informan Kunci"
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Narasumber / ID Kasus
+                          </label>
+                          <input
+                            type="text"
+                            value={activeDoc.attributes.participant ?? ''}
+                            onChange={(e) =>
+                              updateActiveDocAttributes({ participant: e.target.value })
+                            }
+                            placeholder="Mis. R1 / Ibu Sari"
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Peran / Kategori
+                          </label>
+                          <input
+                            type="text"
+                            value={activeDoc.attributes.role ?? ''}
+                            onChange={(e) =>
+                              updateActiveDocAttributes({ role: e.target.value })
+                            }
+                            placeholder="Mis. Dosen, Kader, Mahasiswa"
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            Lokasi / Instansi
+                          </label>
+                          <input
+                            type="text"
+                            value={activeDoc.attributes.location ?? ''}
+                            onChange={(e) =>
+                              updateActiveDocAttributes({ location: e.target.value })
+                            }
+                            placeholder="Mis. Fakultas Psikologi, Bandung"
+                            className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Custom Case Attributes + Group Membership */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Atribut Kasus Tambahan (mis. gender, semester, usia)
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {Object.entries(activeDoc.attributes)
+                              .filter(
+                                ([k, v]) =>
+                                  Boolean(v) &&
+                                  !['caseClassification', 'participant', 'role', 'location', 'interviewDate'].includes(k)
+                              )
+                              .map(([k, v]) => (
+                                <span
+                                  key={k}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 dark:bg-slate-800 text-[11px]"
+                                >
+                                  <span className="font-semibold">{k}:</span>
+                                  <span>{v}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateActiveDocAttributes({ [k]: undefined })}
+                                    className="text-slate-400 hover:text-red-600"
+                                    aria-label={`Hapus atribut ${k}`}
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={newCaseAttrKey}
+                              onChange={(e) => setNewCaseAttrKey(e.target.value)}
+                              placeholder="Atribut (mis. gender)"
+                              className="w-32 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2 py-1 text-[11px]"
+                            />
+                            <input
+                              type="text"
+                              value={newCaseAttrVal}
+                              onChange={(e) => setNewCaseAttrVal(e.target.value)}
+                              placeholder="Nilai (mis. Perempuan)"
+                              className="flex-1 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2 py-1 text-[11px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!newCaseAttrKey.trim() || !newCaseAttrVal.trim()) return;
+                                updateActiveDocAttributes({
+                                  [newCaseAttrKey.trim()]: newCaseAttrVal.trim(),
+                                });
+                                setNewCaseAttrKey('');
+                                setNewCaseAttrVal('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59]"
+                            >
+                              + Atribut
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              Keanggotaan Grup Kasus ({documentGroups.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={openCreateGroupModal}
+                              className="text-[11px] font-semibold text-[#0F766E] hover:underline"
+                            >
+                              + Grup Baru
+                            </button>
+                          </div>
+                          {documentGroups.length === 0 ? (
+                            <p className="text-[11px] text-slate-400">
+                              Belum ada grup dokumen. Klik &ldquo;Auto Klasifikasi Kasus (AI)&rdquo; atau &ldquo;+ Grup Baru&rdquo;.
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {documentGroups.map((g) => {
+                                const member = g.documentIds.includes(activeDoc.id);
+                                return (
+                                  <button
+                                    key={g.id}
+                                    type="button"
+                                    onClick={() => toggleActiveDocGroupMembership(g.id)}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                                      member
+                                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                                        : 'border-stone-200 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    <span
+                                      className="w-2 h-2 rounded-full"
+                                      style={{ backgroundColor: g.color }}
+                                    />
+                                    <span>{g.name}</span>
+                                    {member && <Check className="w-3 h-3" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* SPEAKER AUTO-BLOCK CLASSIFICATION PANEL (1-SHEET INTERVIEW / FGD TURN CLASSIFIER) */}
                   {showSpeakerPanel && (
@@ -6328,16 +6676,32 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   groupMatrix.groups.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-stone-300 dark:border-slate-700 p-6 text-center space-y-2.5">
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Belum ada Grup Dokumen. Buat grup (misalnya <strong>Laki-laki</strong> &amp; <strong>Perempuan</strong>) untuk membandingkan distribusi tema antar-kelompok narasumber.
+                        Belum ada Grup Dokumen / Case Classification. Buat grup (misalnya <strong>Laki-laki</strong> &amp; <strong>Perempuan</strong>) atau biarkan AI mengelompokkan otomatis untuk membandingkan distribusi tema antar-kasus.
                       </p>
-                      <button
-                        type="button"
-                        onClick={openCreateGroupModal}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59]"
-                      >
-                        <Users className="w-3.5 h-3.5" />
-                        <span>Buat Grup Dokumen Sekarang</span>
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {qualitative.documents.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={aiLoading}
+                            onClick={() => {
+                              setShowAiDrawer(true);
+                              void callGeminiQualitative('classify_cases');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Auto Klasifikasi Kasus (AI)</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={openCreateGroupModal}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0F766E] text-white hover:bg-[#115E59]"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Buat Grup Dokumen Sekarang</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="overflow-x-auto rounded-xl border border-stone-200 dark:border-slate-800">
@@ -7393,6 +7757,18 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={aiLoading || qualitative.documents.length === 0}
+                  onClick={() => callGeminiQualitative('classify_cases')}
+                  data-testid="ai-classify-cases-drawer-btn"
+                  className="w-full py-2 px-3 rounded-lg font-semibold border border-indigo-300 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/25 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100/70 disabled:opacity-40 text-left flex items-center justify-between"
+                >
+                  <span>
+                    Klasifikasi Kasus &amp; Grup Dokumen ({qualitative.documents.length})
+                  </span>
+                  <Tags className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   disabled={aiLoading || qualitative.codes.length < 2}
                   onClick={() => callGeminiQualitative('group_codebook')}
                   className="w-full py-2 px-3 rounded-lg font-medium border border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left flex items-center justify-between"
@@ -8201,13 +8577,13 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      {/* DOCUMENT GROUP MANAGER MODAL (e.g. Laki-laki vs Perempuan) */}
+      {/* DOCUMENT GROUP & CASE CLASSIFICATION MANAGER MODAL */}
       {showGroupModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Kelola Grup Dokumen"
+            aria-label="Kelola Grup Dokumen dan Klasifikasi Kasus"
             data-testid="doc-group-modal"
             className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
@@ -8215,7 +8591,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-[#0F766E]" />
                 <h3 className="font-display text-base font-bold">
-                  {editingGroupId ? 'Edit Grup Dokumen' : 'Buat Grup Dokumen Baru'}
+                  {editingGroupId
+                    ? 'Edit Grup / Klasifikasi Kasus'
+                    : 'Grup Dokumen & Case Classification'}
                 </h3>
               </div>
               <button
@@ -8227,17 +8605,70 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               </button>
             </div>
 
+            {!editingGroupId && qualitative.documents.length > 0 && (
+              <div className="rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/60 dark:bg-teal-950/25 p-3 space-y-2 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+                    <span className="font-bold text-[#0F766E] dark:text-teal-300 block">
+                      Otomatisasi Case Classification &amp; Grup (AI)
+                    </span>
+                    Biarkan AI membaca seluruh dokumen lalu mengelompokkan kategori kasus &amp; atribut narasumber secara otomatis.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    data-testid="modal-ai-classify-cases-btn"
+                    onClick={() => {
+                      setShowGroupModal(false);
+                      setShowAiDrawer(true);
+                      void callGeminiQualitative('classify_cases');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59] disabled:opacity-40"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Klasifikasikan Otomatis (AI)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleLocalQuickClassifyCases();
+                      setShowGroupModal(false);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium hover:bg-stone-100 dark:hover:bg-slate-800"
+                  >
+                    <span>Ekstrak Lokal Cepat</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <form onSubmit={handleSaveDocumentGroup} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium mb-1">Nama Grup</label>
-                <input
-                  type="text"
-                  required
-                  value={groupNameInput}
-                  onChange={(e) => setGroupNameInput(e.target.value)}
-                  placeholder="Contoh: Laki-laki, Perempuan, Kader, Kota..."
-                  className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-3 py-2"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-medium mb-1">Nama Grup / Kasus</label>
+                  <input
+                    type="text"
+                    required
+                    value={groupNameInput}
+                    onChange={(e) => setGroupNameInput(e.target.value)}
+                    placeholder="Contoh: Laki-laki, Perempuan, Kader..."
+                    className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">
+                    Kategori Klasifikasi (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={groupClassificationInput}
+                    onChange={(e) => setGroupClassificationInput(e.target.value)}
+                    placeholder="Mis. Jenis Kelamin, Peran, Jenjang"
+                    className="w-full rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-3 py-2"
+                  />
+                </div>
               </div>
 
               <div>

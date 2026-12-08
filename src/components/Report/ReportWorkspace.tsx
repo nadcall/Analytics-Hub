@@ -39,7 +39,9 @@ import {
 } from '../../types/project';
 import {
   appendMissingEmpiricalSections,
+  applyAiCaseClassificationToQualitative,
   buildCodeStatsSummaryForAi,
+  buildDocumentsForCaseClassification,
   buildLocalResearchReportDraft,
   computeAutoNetworkLayout,
   computeCodeByDocumentMatrix,
@@ -48,7 +50,9 @@ import {
   computeCodeFrequencies,
   computeWordStats,
   exportResearchReportToDocxBytes,
+  inferLocalCaseClassifications,
   inferLocalCodeRelations,
+  type AiCaseClassificationResult,
   type DocxEmbeddedImage,
 } from '../../utils/qualitativeUtils';
 import { triggerBlobDownload } from '../../utils/fileSystem';
@@ -789,7 +793,13 @@ export const ReportWorkspace: React.FC<Props> = ({
       .map((d) => {
         const qs = qual.quotations.filter((q) => q.documentId === d.id);
         const snippet = d.content.slice(0, 700).replace(/\s+/g, ' ');
-        return `- Dokumen "${d.title}" (${d.sourceType}, ${qs.length} kutipan terkode). Ringkasan isi: ${snippet}`;
+        const attrSummary = Object.entries(d.attributes ?? {})
+          .filter(([, v]) => Boolean(v && String(v).trim()))
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(', ');
+        return `- Dokumen "${d.title}" (${d.sourceType}, ${qs.length} kutipan terkode${
+          attrSummary ? ` | Klasifikasi Kasus: ${attrSummary}` : ''
+        }). Ringkasan isi: ${snippet}`;
       })
       .join('\n');
 
@@ -826,7 +836,8 @@ export const ReportWorkspace: React.FC<Props> = ({
         const docNames = g.documentIds
           .map((id) => qual.documents.find((d) => d.id === id)?.title ?? id)
           .join(', ');
-        return `- Grup "${g.name}" (${g.documentIds.length} dokumen): ${docNames || '-'}`;
+        const classNote = g.classificationName ? ` [Dimensi: ${g.classificationName}]` : '';
+        return `- Grup "${g.name}"${classNote} (${g.documentIds.length} dokumen): ${docNames || '-'}`;
       })
       .join('\n');
 
@@ -925,15 +936,15 @@ export const ReportWorkspace: React.FC<Props> = ({
     }
   };
 
-  // Full Power AI: End-to-End 4-Stage Pipeline tailored to Prodi, Jenjang & Aspek Penelitian
+  // Full Power AI: End-to-End 5-Stage Pipeline (Case Classification → Codebook → Coding → Network → Bab IV)
   const handleFullPowerAiBab4 = async () => {
     setAiError(null);
     setAiLoading(true);
-    setAiProgressPct(8);
+    setAiProgressPct(6);
     setAiProgressStage(
       lang === 'id'
-        ? 'Tahap 1/4: Menyusun Codebook & kerangka aspek sesuai Program Studi...'
-        : 'Stage 1/4: Designing Codebook & aspect framework...'
+        ? 'Tahap 1/5: Mengklasifikasikan dokumen ke Case Classification & Grup Otomatis...'
+        : 'Stage 1/5: Classifying documents into Cases & Groups...'
     );
 
     let workingQual: QualitativeWorkspaceData = {
@@ -941,6 +952,8 @@ export const ReportWorkspace: React.FC<Props> = ({
       studyProgram: studyProgram.trim() || undefined,
       degreeLevel,
       researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+      documents: [...project.qualitative.documents],
+      documentGroups: [...(project.qualitative.documentGroups ?? [])],
       codes: [...project.qualitative.codes],
       quotations: [...project.qualitative.quotations],
       relations: [...project.qualitative.relations],
@@ -948,8 +961,53 @@ export const ReportWorkspace: React.FC<Props> = ({
     };
 
     try {
-      // Stage 1: Generate Codebook if empty
+      // Stage 1: Automatic Case Classification & Document Grouping (if docs lack classification or groups)
+      const needsCaseClassification =
+        workingQual.documents.length > 0 &&
+        ((workingQual.documentGroups?.length ?? 0) === 0 ||
+          workingQual.documents.some((d) => !d.attributes?.caseClassification?.trim()));
+
+      if (needsCaseClassification) {
+        let caseResult: AiCaseClassificationResult | null = null;
+        try {
+          caseResult = (await invokeQualitativeGemini(
+            {
+              action: 'classify_cases',
+              provider: aiProvider,
+              studyTitle: project.manifest.name,
+              studyProgram: studyProgram.trim() || undefined,
+              researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+              degreeLevel,
+              documentsForClassification: buildDocumentsForCaseClassification(workingQual.documents),
+            },
+            userGeminiKey
+          )) as AiCaseClassificationResult;
+        } catch {
+          // Graceful local heuristic fallback if Case Classification call hiccups or rate-limits
+          caseResult = null;
+        }
+
+        const effectiveCaseResult =
+          caseResult && (caseResult.cases?.length ?? 0) > 0
+            ? caseResult
+            : inferLocalCaseClassifications(workingQual);
+        const appliedCases = applyAiCaseClassificationToQualitative(workingQual, effectiveCaseResult);
+        workingQual = {
+          ...appliedCases.nextQualitative,
+          studyProgram: studyProgram.trim() || undefined,
+          degreeLevel,
+          researchAspects: researchAspects.length > 0 ? researchAspects : undefined,
+        };
+      }
+
+      // Stage 2: Generate Codebook if empty
       if (workingQual.codes.length === 0) {
+        setAiProgressPct(18);
+        setAiProgressStage(
+          lang === 'id'
+            ? 'Tahap 2/5: Menyusun Codebook & kerangka aspek sesuai Program Studi...'
+            : 'Stage 2/5: Designing Codebook & aspect framework...'
+        );
         const docOverview = workingQual.documents
           .slice(0, 4)
           .map((d) => `${d.title}: ${d.content.slice(0, 350).replace(/\s+/g, ' ')}`)
@@ -1002,7 +1060,7 @@ export const ReportWorkspace: React.FC<Props> = ({
         });
       }
 
-      // Stage 2: Chunk-read & Auto-code documents against Codebook if quotations are sparse
+      // Stage 3: Chunk-read & Auto-code documents against Codebook if quotations are sparse
       if (workingQual.documents.length > 0 && workingQual.quotations.length < 3 && workingQual.codes.length > 0) {
         const codebookDetails = workingQual.codes.map((c) => ({
           name: c.name,
@@ -1021,11 +1079,11 @@ export const ReportWorkspace: React.FC<Props> = ({
           const chunks = splitTranscriptIntoChunks(doc.content, 7500, 450);
           for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
             const frac = (dIdx + (cIdx + 0.5) / Math.max(1, chunks.length)) / workingQual.documents.length;
-            setAiProgressPct(Math.round(28 + frac * 38));
+            setAiProgressPct(Math.round(30 + frac * 36));
             setAiProgressStage(
               lang === 'id'
-                ? `Tahap 2/4: Membaca & mengkode Dokumen ${dIdx + 1}/${workingQual.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
-                : `Stage 2/4: Reading & coding Document ${dIdx + 1}/${workingQual.documents.length}...`
+                ? `Tahap 3/5: Membaca & mengkode Dokumen ${dIdx + 1}/${workingQual.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
+                : `Stage 3/5: Reading & coding Document ${dIdx + 1}/${workingQual.documents.length}...`
             );
 
             const sugData = (await invokeQualitativeGemini(
@@ -1076,13 +1134,13 @@ export const ReportWorkspace: React.FC<Props> = ({
         }
       }
 
-      // Stage 3: Build conceptual Network relations & layout if needed
+      // Stage 4: Build conceptual Network relations & layout if needed
       if (workingQual.codes.length >= 2 && workingQual.relations.length === 0) {
         setAiProgressPct(70);
         setAiProgressStage(
           lang === 'id'
-            ? 'Tahap 3/4: Menyusun relasi kausal & peta konsep antar-kode...'
-            : 'Stage 3/4: Building conceptual network relations...'
+            ? 'Tahap 4/5: Menyusun relasi kausal & peta konsep antar-kode...'
+            : 'Stage 4/5: Building conceptual network relations...'
         );
         try {
           const quoteSamples = workingQual.quotations
@@ -1167,15 +1225,15 @@ export const ReportWorkspace: React.FC<Props> = ({
         });
       }
 
-      // Persist generated Codebook, Quotations & Network back to project
+      // Persist generated Case Classifications, Document Groups, Codebook, Quotations & Network back to project
       onUpdateQualitative?.(workingQual);
 
-      // Stage 4: Write full Academic BAB IV Manuscript tailored to Prodi & Aspek
+      // Stage 5: Write full Academic BAB IV Manuscript tailored to Prodi & Aspek
       setAiProgressPct(85);
       setAiProgressStage(
         lang === 'id'
-          ? `Tahap 4/4: Menulis Naskah Lengkap BAB IV (${degreeLevel.toUpperCase()})${studyProgram.trim() ? ` Prodi ${studyProgram.trim()}` : ''}...`
-          : 'Stage 4/4: Writing full CHAPTER IV manuscript...'
+          ? `Tahap 5/5: Menulis Naskah Lengkap BAB IV (${degreeLevel.toUpperCase()})${studyProgram.trim() ? ` Prodi ${studyProgram.trim()}` : ''}...`
+          : 'Stage 5/5: Writing full CHAPTER IV manuscript...'
       );
 
       const summaryInputs = buildReportAiInputs(workingQual);
@@ -1215,7 +1273,7 @@ export const ReportWorkspace: React.FC<Props> = ({
         setAiProgressPct(100);
         setAiProgressStage(
           lang === 'id'
-            ? 'Full Power AI selesai: Codebook, Koding, Network & Naskah BAB IV siap!'
+            ? 'Full Power AI selesai: Kasus, Codebook, Koding, Network & Naskah BAB IV siap!'
             : 'Full Power AI completed!'
         );
         const withRefs = appendGroundingReferencesSection(
@@ -1609,8 +1667,8 @@ export const ReportWorkspace: React.FC<Props> = ({
             onClick={handleFullPowerAiBab4}
             title={
               lang === 'id'
-                ? 'Otomatis susun Codebook, baca & kode dokumen, bangun Network, lalu tulis Bab IV sesuai Prodi & Aspek'
-                : 'Auto-generate Codebook, code docs, build Network, and write Chapter IV'
+                ? 'Otomatis klasifikasi Kasus & Grup Dokumen, susun Codebook, baca & kode dokumen, bangun Network, lalu tulis Bab IV sesuai Prodi & Aspek'
+                : 'Auto-classify Cases & Groups, generate Codebook, code docs, build Network, and write Chapter IV'
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-[#0F766E] to-[#115E59] text-white shadow-xs hover:brightness-110 disabled:opacity-50 whitespace-nowrap"
           >

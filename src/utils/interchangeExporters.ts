@@ -265,6 +265,30 @@ export async function exportQualitativeToQdpxBytes(
     .filter(Boolean)
     .join('\n');
 
+  // Add Case Classification & Case Attributes summary Note if any document carries classification metadata
+  const caseAttrLines = qualitative.documents
+    .map((doc) => {
+      const attrs = Object.entries(doc.attributes ?? {}).filter(([, v]) => Boolean(v && String(v).trim()));
+      const grps = (qualitative.documentGroups ?? [])
+        .filter((g) => g.documentIds.includes(doc.id))
+        .map((g) => (g.classificationName ? `${g.name} [${g.classificationName}]` : g.name));
+      if (attrs.length === 0 && grps.length === 0) return '';
+      return `- ${doc.title}: ${attrs.map(([k, v]) => `${k}=${v}`).join('; ')}${
+        grps.length > 0 ? ` | Grup: ${grps.join(', ')}` : ''
+      }`;
+    })
+    .filter(Boolean);
+
+  if (caseAttrLines.length > 0) {
+    noteEntries.push({
+      guid: makeGuid('case_classification_summary'),
+      name: 'Klasifikasi Kasus & Atribut Dokumen',
+      content: caseAttrLines.join('\n'),
+      createdAt: nowIso,
+      modifiedAt: nowIso,
+    });
+  }
+
   // Notes XML: use plainTextPath="internal://<guid>.txt" so NVivo 12 & Project.xsd both accept every Note cleanly
   const notesXml = noteEntries
     .map((n) => {
@@ -278,12 +302,18 @@ export async function exportQualitativeToQdpxBytes(
     })
     .join('\n');
 
-  // Sets XML (Document Groups) — MUST appear AFTER Links per Project.xsd!
+  // Sets XML (Document Groups / Case Classifications) — MUST appear AFTER Links per Project.xsd!
   const setsXml = (qualitative.documentGroups ?? [])
     .map((grp) => {
       const sGuid = makeGuid(`set:${grp.id}`);
-      const descXml = grp.description?.trim()
-        ? `\n      <Description>${escapeXmlText(grp.description.trim())}</Description>`
+      const fullDesc = [
+        grp.classificationName?.trim() ? `Klasifikasi: ${grp.classificationName.trim()}` : '',
+        grp.description?.trim() || '',
+      ]
+        .filter(Boolean)
+        .join(' — ');
+      const descXml = fullDesc
+        ? `\n      <Description>${escapeXmlText(fullDesc)}</Description>`
         : '';
       const members = grp.documentIds
         .map((did) => docGuidMap.get(did))
@@ -483,6 +513,56 @@ export function exportQualitativeToFullXlsxBytes(
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(wcRows), 'Word_Count');
 
+  // Sheet 7 (when Case Classification or rich attributes exist): Klasifikasi_Kasus
+  const extraAttrKeys = Array.from(
+    new Set(
+      qualitative.documents.flatMap((d) =>
+        Object.entries(d.attributes ?? {})
+          .filter(
+            ([k, v]) =>
+              Boolean(v && String(v).trim()) &&
+              !['caseClassification', 'participant', 'role', 'location', 'interviewDate'].includes(k)
+          )
+          .map(([k]) => k)
+      )
+    )
+  );
+  const hasRichCaseClassification =
+    extraAttrKeys.length > 0 ||
+    qualitative.documents.some((d) =>
+      Boolean(d.attributes?.caseClassification || d.attributes?.role || d.attributes?.location)
+    );
+
+  if (hasRichCaseClassification) {
+    const caseRows: (string | number)[][] = [
+      [
+        'Dokumen',
+        'Klasifikasi_Kasus',
+        'Narasumber',
+        'Peran',
+        'Lokasi',
+        'Grup_Dokumen',
+        ...extraAttrKeys,
+      ],
+      ...qualitative.documents.map((doc) => {
+        const grps = (qualitative.documentGroups ?? [])
+          .filter((g) => g.documentIds.includes(doc.id))
+          .map((g) => g.name)
+          .join('; ');
+        return [
+          doc.title,
+          doc.attributes?.caseClassification ?? '',
+          doc.attributes?.participant ?? '',
+          doc.attributes?.role ?? '',
+          doc.attributes?.location ?? '',
+          grps,
+          ...extraAttrKeys.map((k) => doc.attributes?.[k] ?? ''),
+        ];
+      }),
+    ];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(caseRows), 'Klasifikasi_Kasus');
+  }
+
   const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
   return new Uint8Array(bytes);
 }
@@ -495,7 +575,75 @@ export function buildQualitativeMatrixForSpss(qualitative: QualitativeWorkspaceD
   variables: VariableMeta[];
   rows: DataRow[];
 } {
+  const hasCaseVars = qualitative.documents.some(
+    (d) =>
+      Boolean(d.attributes?.caseClassification?.trim()) ||
+      Boolean(d.attributes?.role?.trim()) ||
+      Boolean(d.attributes?.location?.trim())
+  );
+  const extraCaseAttrKeys = Array.from(
+    new Set(
+      qualitative.documents.flatMap((d) =>
+        Object.entries(d.attributes ?? {})
+          .filter(
+            ([k, v]) =>
+              Boolean(v && String(v).trim()) &&
+              !['caseClassification', 'participant', 'role', 'location', 'interviewDate'].includes(k)
+          )
+          .map(([k]) => k)
+      )
+    )
+  ).slice(0, 8);
+
   const usedNames = ['doc_title', 'source_type', 'doc_group', 'word_count', 'total_quotes'];
+  const caseVars: VariableMeta[] = [];
+  if (hasCaseVars) {
+    const fixedCaseDefs: { key: 'caseClassification' | 'role' | 'location'; name: string; label: string }[] = [
+      { key: 'caseClassification', name: 'case_class', label: 'Klasifikasi Kasus' },
+      { key: 'role', name: 'case_role', label: 'Peran / Kategori Kasus' },
+      { key: 'location', name: 'case_loc', label: 'Lokasi / Instansi Kasus' },
+    ];
+    for (const def of fixedCaseDefs) {
+      const vName = sanitizeVarName(def.name, usedNames);
+      usedNames.push(vName);
+      caseVars.push({
+        id: `qvar_${def.key}`,
+        name: vName,
+        type: 'string',
+        width: 40,
+        decimals: 0,
+        label: def.label,
+        valueLabels: {},
+        missingValues: [],
+        columns: 16,
+        align: 'left',
+        measure: 'nominal',
+        role: 'input',
+      });
+    }
+  }
+
+  const extraCaseVarMap = new Map<string, string>();
+  for (const attrKey of extraCaseAttrKeys) {
+    const vName = sanitizeVarName(`attr_${attrKey}`, usedNames);
+    usedNames.push(vName);
+    extraCaseVarMap.set(attrKey, vName);
+    caseVars.push({
+      id: `qvar_attr_${vName}`,
+      name: vName,
+      type: 'string',
+      width: 32,
+      decimals: 0,
+      label: `Atribut Kasus: ${attrKey}`.slice(0, 120),
+      valueLabels: {},
+      missingValues: [],
+      columns: 14,
+      align: 'left',
+      measure: 'nominal',
+      role: 'input',
+    });
+  }
+
   const codeVarMap = new Map<string, string>();
   const codeVars: VariableMeta[] = qualitative.codes.map((code, idx) => {
     const varName = sanitizeVarName(code.name || `code_${idx + 1}`, usedNames);
@@ -606,6 +754,16 @@ export function buildQualitativeMatrixForSpss(qualitative: QualitativeWorkspaceD
       total_quotes: docQuotes.length,
     };
 
+    if (hasCaseVars) {
+      row.case_class = doc.attributes?.caseClassification ?? '';
+      row.case_role = doc.attributes?.role ?? '';
+      row.case_loc = doc.attributes?.location ?? '';
+    }
+    for (const attrKey of extraCaseAttrKeys) {
+      const colName = extraCaseVarMap.get(attrKey)!;
+      row[colName] = doc.attributes?.[attrKey] ?? '';
+    }
+
     for (const code of qualitative.codes) {
       const colName = codeVarMap.get(code.id)!;
       row[colName] = docQuotes.filter((q) => q.codeIds.includes(code.id)).length;
@@ -614,7 +772,7 @@ export function buildQualitativeMatrixForSpss(qualitative: QualitativeWorkspaceD
   });
 
   return {
-    variables: [...baseVars, ...codeVars],
+    variables: [...baseVars, ...caseVars, ...codeVars],
     rows,
   };
 }

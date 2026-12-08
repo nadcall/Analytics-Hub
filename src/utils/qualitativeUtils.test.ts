@@ -19,7 +19,9 @@ import {
   exportQualitativeToDocxBytes,
   exportResearchReportToDocxBytes,
   findSpeakerUtteranceSpans,
+  inferLocalCaseClassifications,
   inferLocalCodeRelations,
+  applyAiCaseClassificationToQualitative,
   packWordCloudLayout,
   parseCodebookEntries,
   uint8ToBase64,
@@ -519,4 +521,81 @@ test('inferLocalCodeRelations caps dense graphs and respects focusTerms without 
   }
 });
 
+test('inferLocalCaseClassifications & applyAiCaseClassificationToQualitative auto-classify documents and groups cleanly', () => {
+  const rawQual: QualitativeWorkspaceData = {
+    documents: [
+      {
+        id: 'd_a',
+        title: 'Wawancara Mahasiswa 01',
+        sourceType: 'interview',
+        content: 'Narasumber: Dina\nPeran: Mahasiswa S2\nLokasi: Bandung\nJenis Kelamin: Perempuan\nSemester: 4\nSaya mengalami stres tesis.',
+        createdAt: '2026-12-08T01:00:00.000Z',
+        attributes: {},
+      },
+      {
+        id: 'd_b',
+        title: 'Wawancara Dosen Pembimbing',
+        sourceType: 'interview',
+        content: 'Narasumber: Dr. Hendra\nPeran: Tenaga Pendidik\nLokasi: Jakarta\nMahasiswa perlu dukungan regulasi emosi.',
+        createdAt: '2026-12-08T01:05:00.000Z',
+        attributes: {},
+      },
+    ],
+    documentGroups: [],
+    codes: [],
+    quotations: [],
+    memos: [],
+    relations: [],
+  };
+
+  const localRes = inferLocalCaseClassifications(rawQual);
+  assert.equal(localRes.cases?.length, 2);
+  assert.equal(localRes.cases?.[0].caseClassification, 'Mahasiswa S2');
+  assert.equal(localRes.cases?.[0].participant, 'Dina');
+  assert.equal(localRes.cases?.[0].location, 'Bandung');
+  assert.equal(localRes.groups?.length, 2);
+
+  const merged = applyAiCaseClassificationToQualitative(rawQual, {
+    cases: [
+      {
+        documentTitle: 'Wawancara Mahasiswa 01',
+        caseClassification: 'Mahasiswa Pascasarjana',
+        participant: 'Dina (Mhs 01)',
+        role: 'Mahasiswa S2',
+        location: 'Bandung',
+        attributes: [{ key: 'gender', value: 'Perempuan' }],
+      },
+      {
+        documentTitle: 'Wawancara Dosen Pembimbing',
+        caseClassification: 'Dosen Pembimbing',
+        participant: 'Dr. Hendra',
+        role: 'Dosen',
+        location: 'Jakarta',
+        attributes: [{ key: 'gender', value: 'Laki-laki' }],
+      },
+    ],
+    groups: [
+      {
+        groupName: 'Perempuan',
+        classificationName: 'Jenis Kelamin',
+        color: '#BE123C',
+        documentTitles: ['Wawancara Mahasiswa 01'],
+      },
+      {
+        groupName: 'Laki-laki',
+        classificationName: 'Jenis Kelamin',
+        color: '#0F766E',
+        documentTitles: ['Wawancara Dosen Pembimbing'],
+      },
+    ],
+  });
+
+  assert.equal(merged.classifiedCount, 2);
+  assert.equal(merged.groupsCount, 2);
+  assert.equal(merged.nextQualitative.documents[0].attributes.caseClassification, 'Mahasiswa Pascasarjana');
+  assert.equal(merged.nextQualitative.documents[0].attributes.gender, 'Perempuan');
+  assert.equal(merged.nextQualitative.documentGroups?.length, 2);
+  assert.equal(merged.nextQualitative.documentGroups?.[0].classificationName, 'Jenis Kelamin');
+  assert.deepEqual(merged.nextQualitative.documentGroups?.[0].documentIds, ['d_a']);
+});
 

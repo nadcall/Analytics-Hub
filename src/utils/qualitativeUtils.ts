@@ -1915,7 +1915,12 @@ export function buildLocalResearchReportDraft(
     qual.documents.forEach((doc, idx) => {
       const qCnt = qual.quotations.filter((q) => q.documentId === doc.id).length;
       const docGroups = groups.filter((g) => g.documentIds.includes(doc.id)).map((g) => g.name);
-      const subj = [doc.attributes.participant, doc.attributes.role, doc.attributes.location]
+      const subj = [
+        doc.attributes.caseClassification,
+        doc.attributes.participant,
+        doc.attributes.role,
+        doc.attributes.location,
+      ]
         .filter(Boolean)
         .join(' / ') || '-';
       lines.push(
@@ -2879,4 +2884,293 @@ export function findSpeakerUtteranceSpans(
 
   return spans;
 }
+
+export interface AiCaseAttributePair {
+  key: string;
+  value: string;
+}
+
+export interface AiCaseClassificationItem {
+  documentTitle: string;
+  caseClassification: string;
+  participant?: string;
+  role?: string;
+  location?: string;
+  attributes?: AiCaseAttributePair[];
+}
+
+export interface AiCaseGroupItem {
+  groupName: string;
+  classificationName?: string;
+  description?: string;
+  color?: string;
+  documentTitles: string[];
+}
+
+export interface AiCaseClassificationResult {
+  cases?: AiCaseClassificationItem[];
+  groups?: AiCaseGroupItem[];
+}
+
+const CASE_CLASS_PALETTE = [
+  '#0F766E',
+  '#B45309',
+  '#4F46E5',
+  '#BE123C',
+  '#0369A1',
+  '#047857',
+  '#7C3AED',
+  '#C2410C',
+];
+
+export function buildDocumentsForCaseClassification(
+  documents: import('../types/project').QualDocument[]
+) {
+  return documents.map((d) => {
+    const clean = (d.content || '').trim();
+    const excerpt =
+      clean.length <= 1800
+        ? clean
+        : `${clean.slice(0, 1400)}\n...\n${clean.slice(-350)}`;
+    return {
+      id: d.id,
+      title: d.title,
+      sourceType: d.sourceType,
+      existingAttributes: d.attributes,
+      excerpt,
+    };
+  });
+}
+
+function matchDocForClassification(
+  title: string,
+  documents: import('../types/project').QualDocument[]
+) {
+  const clean = title.trim().toLowerCase();
+  if (!clean) return undefined;
+  const exact = documents.find((d) => d.title.trim().toLowerCase() === clean);
+  if (exact) return exact;
+  const norm = clean.replace(/[^a-z0-9\u00C0-\u024F]+/g, ' ').trim();
+  if (!norm) return undefined;
+  const normMatch = documents.find(
+    (d) =>
+      d.title
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\u00C0-\u024F]+/g, ' ')
+        .trim() === norm
+  );
+  if (normMatch) return normMatch;
+  return documents.find((d) => {
+    const dn = d.title
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\u00C0-\u024F]+/g, ' ')
+      .trim();
+    return dn.length >= 4 && (dn.includes(norm) || norm.includes(dn));
+  });
+}
+
+/**
+ * Deterministic local fallback for Case Classification when offline or supplementing AI output.
+ * Reads common Indonesian/English transcript metadata headers and filename clues.
+ */
+export function inferLocalCaseClassifications(
+  qual: import('../types/project').QualitativeWorkspaceData
+): AiCaseClassificationResult {
+  const cases: AiCaseClassificationItem[] = [];
+  const bucketByRoleOrType = new Map<string, string[]>();
+
+  for (const doc of qual.documents) {
+    const headLines = (doc.content || '').split(/\r?\n/).slice(0, 30);
+    const extractedAttrs: AiCaseAttributePair[] = [];
+    let participant = doc.attributes.participant || '';
+    let role = doc.attributes.role || '';
+    let location = doc.attributes.location || '';
+    let caseClassification = doc.attributes.caseClassification || '';
+
+    for (const line of headLines) {
+      const m = line.match(
+        /^\s*(Narasumber|Responden|Informan|Partisipan|Nama|Participant|Subjek)\s*[:\-]\s*(.+)$/i
+      );
+      if (m && !participant) participant = m[2].trim().slice(0, 80);
+
+      const rm = line.match(
+        /^\s*(Peran|Jabatan|Status|Profesi|Role|Pekerjaan|Kategori)\s*[:\-]\s*(.+)$/i
+      );
+      if (rm && !role) role = rm[2].trim().slice(0, 80);
+
+      const lm = line.match(
+        /^\s*(Lokasi|Instansi|Kampus|Sekolah|Daerah|Kota|Location)\s*[:\-]\s*(.+)$/i
+      );
+      if (lm && !location) location = lm[2].trim().slice(0, 80);
+
+      const gm = line.match(/^\s*(Jenis Kelamin|Gender)\s*[:\-]\s*(.+)$/i);
+      if (gm) extractedAttrs.push({ key: 'gender', value: gm[2].trim().slice(0, 40) });
+
+      const sm = line.match(/^\s*(Semester|Jenjang|Kelas|Tingkat)\s*[:\-]\s*(.+)$/i);
+      if (sm) extractedAttrs.push({ key: sm[1].toLowerCase(), value: sm[2].trim().slice(0, 40) });
+    }
+
+    const hay = `${doc.title} ${role} ${doc.content.slice(0, 400)}`.toLowerCase();
+    if (!caseClassification) {
+      if (role) {
+        caseClassification = role;
+      } else if (/\bs3\b|disertasi|doktor/i.test(hay)) {
+        caseClassification = 'Responden S3 / Doktor';
+      } else if (/\bs2\b|tesis|magister|pascasarjana/i.test(hay)) {
+        caseClassification = 'Mahasiswa S2';
+      } else if (/\bs1\b|skripsi|sarjana/i.test(hay)) {
+        caseClassification = 'Mahasiswa S1';
+      } else if (/dosen|guru|pendidik|pengajar/i.test(hay)) {
+        caseClassification = 'Tenaga Pendidik';
+      } else if (/kader|bidan|perawat|dokter|nakes|psikolog|konselor/i.test(hay)) {
+        caseClassification = 'Praktisi / Ahli';
+      } else if (doc.sourceType === 'pdf' || doc.sourceType === 'docx') {
+        caseClassification = 'Dokumen Pendukung / Arsip';
+      } else if (doc.sourceType === 'audio' || doc.sourceType === 'video') {
+        caseClassification = 'Rekaman Wawancara Media';
+      } else {
+        caseClassification = 'Responden Wawancara';
+      }
+    }
+
+    cases.push({
+      documentTitle: doc.title,
+      caseClassification,
+      participant: participant || undefined,
+      role: role || undefined,
+      location: location || undefined,
+      attributes: extractedAttrs,
+    });
+
+    const list = bucketByRoleOrType.get(caseClassification) ?? [];
+    list.push(doc.title);
+    bucketByRoleOrType.set(caseClassification, list);
+  }
+
+  const groups: AiCaseGroupItem[] = Array.from(bucketByRoleOrType.entries()).map(
+    ([groupName, documentTitles], idx) => ({
+      groupName,
+      classificationName: 'Klasifikasi Kasus',
+      description: `Kelompok dokumen otomatis dengan klasifikasi kasus "${groupName}".`,
+      color: CASE_CLASS_PALETTE[idx % CASE_CLASS_PALETTE.length],
+      documentTitles,
+    })
+  );
+
+  return { cases, groups };
+}
+
+export function applyAiCaseClassificationToQualitative(
+  qual: import('../types/project').QualitativeWorkspaceData,
+  aiResult: AiCaseClassificationResult
+): {
+  nextQualitative: import('../types/project').QualitativeWorkspaceData;
+  classifiedCount: number;
+  groupsCount: number;
+} {
+  let classifiedCount = 0;
+  const caseByDocId = new Map<string, AiCaseClassificationItem>();
+
+  for (const item of aiResult.cases ?? []) {
+    if (!item?.documentTitle?.trim()) continue;
+    const matched = matchDocForClassification(item.documentTitle, qual.documents);
+    if (matched && !caseByDocId.has(matched.id)) {
+      caseByDocId.set(matched.id, item);
+    }
+  }
+
+  const nextDocs = qual.documents.map((doc) => {
+    const matchedCase = caseByDocId.get(doc.id);
+    if (!matchedCase) return doc;
+    classifiedCount += 1;
+    const nextAttrs: import('../types/project').QualDocument['attributes'] = {
+      ...doc.attributes,
+    };
+    if (matchedCase.caseClassification?.trim()) {
+      nextAttrs.caseClassification = matchedCase.caseClassification.trim();
+    }
+    if (matchedCase.participant?.trim()) {
+      nextAttrs.participant = matchedCase.participant.trim();
+    }
+    if (matchedCase.role?.trim()) {
+      nextAttrs.role = matchedCase.role.trim();
+    }
+    if (matchedCase.location?.trim()) {
+      nextAttrs.location = matchedCase.location.trim();
+    }
+    for (const pair of matchedCase.attributes ?? []) {
+      const k = pair?.key?.trim();
+      const v = pair?.value?.trim();
+      if (!k || !v) continue;
+      if (['caseclassification', 'participant', 'role', 'location', 'interviewdate'].includes(k.toLowerCase())) {
+        continue;
+      }
+      nextAttrs[k] = v;
+    }
+    return {
+      ...doc,
+      attributes: nextAttrs,
+    };
+  });
+
+  const existingGroups = [...(qual.documentGroups ?? [])];
+  let groupsApplied = 0;
+
+  for (let gIdx = 0; gIdx < (aiResult.groups ?? []).length; gIdx++) {
+    const grp = aiResult.groups![gIdx];
+    const gName = grp.groupName?.trim();
+    if (!gName) continue;
+
+    const matchedDocIds = Array.from(
+      new Set(
+        (grp.documentTitles ?? [])
+          .map((t) => matchDocForClassification(t, nextDocs)?.id)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    if (matchedDocIds.length === 0) continue;
+
+    const existingIdx = existingGroups.findIndex(
+      (ex) => ex.name.trim().toLowerCase() === gName.toLowerCase()
+    );
+    const validColor =
+      grp.color && /^#[0-9a-fA-F]{6}$/.test(grp.color)
+        ? grp.color
+        : CASE_CLASS_PALETTE[(existingGroups.length + gIdx) % CASE_CLASS_PALETTE.length];
+
+    if (existingIdx !== -1) {
+      const prev = existingGroups[existingIdx];
+      const mergedIds = Array.from(new Set([...prev.documentIds, ...matchedDocIds]));
+      existingGroups[existingIdx] = {
+        ...prev,
+        classificationName: prev.classificationName || grp.classificationName?.trim() || undefined,
+        description: prev.description || grp.description?.trim() || undefined,
+        documentIds: mergedIds,
+      };
+    } else {
+      existingGroups.push({
+        id: `dgrp_case_${Date.now()}_${gIdx}_${Math.random().toString(36).slice(2, 5)}`,
+        name: gName,
+        color: validColor,
+        classificationName: grp.classificationName?.trim() || 'Klasifikasi Kasus',
+        description: grp.description?.trim() || undefined,
+        documentIds: matchedDocIds,
+      });
+    }
+    groupsApplied += 1;
+  }
+
+  return {
+    nextQualitative: {
+      ...qual,
+      documents: nextDocs,
+      documentGroups: existingGroups,
+    },
+    classifiedCount,
+    groupsCount: groupsApplied,
+  };
+}
+
 
