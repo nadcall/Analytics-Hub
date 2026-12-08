@@ -1563,6 +1563,66 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     });
   };
 
+  const handleClearDocCaseClassification = (docId: string) => {
+    const targetDoc = qualitative.documents.find((d) => d.id === docId);
+    if (!targetDoc) return;
+    const nextAttrs = { ...targetDoc.attributes };
+    delete nextAttrs.caseClassification;
+    onUpdateQualitative({
+      ...qualitative,
+      documents: qualitative.documents.map((d) =>
+        d.id === docId ? { ...d, attributes: nextAttrs } : d
+      ),
+    });
+    setStatusMessage(
+      lang === 'id'
+        ? `Klasifikasi kasus pada "${targetDoc.title}" dihapus.`
+        : `Cleared case classification for "${targetDoc.title}".`
+    );
+  };
+
+  const handleResetDocCaseAttributes = (docId: string) => {
+    const targetDoc = qualitative.documents.find((d) => d.id === docId);
+    if (!targetDoc) return;
+    const preserved: QualDocument['attributes'] = {};
+    if (targetDoc.attributes.participant) preserved.participant = targetDoc.attributes.participant;
+    if (targetDoc.attributes.interviewDate) preserved.interviewDate = targetDoc.attributes.interviewDate;
+    onUpdateQualitative({
+      ...qualitative,
+      documents: qualitative.documents.map((d) =>
+        d.id === docId ? { ...d, attributes: preserved } : d
+      ),
+    });
+    setStatusMessage(
+      lang === 'id'
+        ? `Klasifikasi & atribut kasus pada "${targetDoc.title}" telah direset.`
+        : `Reset case classification & attributes for "${targetDoc.title}".`
+    );
+  };
+
+  const handleClearAllCaseClassificationsAndGroups = (includeGroups = true) => {
+    setActiveDocGroupFilter('all');
+    onUpdateQualitative({
+      ...qualitative,
+      documentGroups: includeGroups ? [] : documentGroups,
+      documents: qualitative.documents.map((d) => {
+        const preserved: QualDocument['attributes'] = {};
+        if (d.attributes.participant) preserved.participant = d.attributes.participant;
+        if (d.attributes.interviewDate) preserved.interviewDate = d.attributes.interviewDate;
+        return { ...d, attributes: preserved };
+      }),
+    });
+    setStatusMessage(
+      lang === 'id'
+        ? includeGroups
+          ? 'Semua grup dokumen dan klasifikasi kasus telah dihapus.'
+          : 'Semua klasifikasi kasus dokumen telah direset.'
+        : includeGroups
+          ? 'Cleared all document groups and case classifications.'
+          : 'Cleared all document case classifications.'
+    );
+  };
+
   const updateActiveDocAttributes = (
     patch: Record<string, string | undefined>
   ) => {
@@ -3074,6 +3134,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                       >
                         <Edit3 className="w-2.5 h-2.5" />
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDocumentGroup(grp.id)}
+                        aria-label={`Hapus grup ${grp.name}`}
+                        className="opacity-60 hover:opacity-100 hover:text-red-500 ml-0.5"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
                     </div>
                   );
                 })}
@@ -3147,7 +3215,18 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           {doc.attributes.caseClassification && (
                             <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[9px] font-semibold">
                               <Tags className="w-2.5 h-2.5" />
-                              {doc.attributes.caseClassification}
+                              <span>{doc.attributes.caseClassification}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleClearDocCaseClassification(doc.id);
+                                }}
+                                aria-label={`Hapus klasifikasi ${doc.attributes.caseClassification}`}
+                                className="opacity-60 hover:opacity-100 hover:text-red-600 ml-0.5"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
                             </span>
                           )}
                           {docGrps.map((g) => (
@@ -3424,6 +3503,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
                             <Tags className="w-3 h-3" />
                             <span>{activeDoc.attributes.caseClassification}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleClearDocCaseClassification(activeDoc.id)}
+                              aria-label="Hapus klasifikasi kasus dokumen"
+                              className="opacity-60 hover:opacity-100 hover:text-red-600 ml-0.5"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
                           </span>
                         )}
                       </div>
@@ -3536,6 +3623,33 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           >
                             <span>Ekstrak Lokal Cepat</span>
                           </button>
+                          {(activeDoc.attributes.caseClassification ||
+                            activeDoc.attributes.role ||
+                            activeDoc.attributes.location ||
+                            Object.keys(activeDoc.attributes).some(
+                              (k) =>
+                                Boolean(activeDoc.attributes[k]) &&
+                                !['caseClassification', 'participant', 'role', 'location', 'interviewDate'].includes(k)
+                            )) && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetDocCaseAttributes(activeDoc.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Hapus Klasifikasi Dokumen</span>
+                            </button>
+                          )}
+                          {(documentGroups.length > 0 ||
+                            qualitative.documents.some((d) => Boolean(d.attributes.caseClassification))) && (
+                            <button
+                              type="button"
+                              onClick={() => handleClearAllCaseClassificationsAndGroups(true)}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-red-600/90 hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              <span>Reset Semua</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setShowCasePanel(false)}
@@ -3637,23 +3751,44 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                 </span>
                               ))}
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-2">
                             <input
                               type="text"
                               value={newCaseAttrKey}
                               onChange={(e) => setNewCaseAttrKey(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && newCaseAttrKey.trim() && newCaseAttrVal.trim()) {
+                                  e.preventDefault();
+                                  updateActiveDocAttributes({
+                                    [newCaseAttrKey.trim()]: newCaseAttrVal.trim(),
+                                  });
+                                  setNewCaseAttrKey('');
+                                  setNewCaseAttrVal('');
+                                }
+                              }}
                               placeholder="Atribut (mis. gender)"
-                              className="w-32 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2 py-1 text-[11px]"
+                              className="w-28 sm:w-32 min-w-0 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-[11px]"
                             />
                             <input
                               type="text"
                               value={newCaseAttrVal}
                               onChange={(e) => setNewCaseAttrVal(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && newCaseAttrKey.trim() && newCaseAttrVal.trim()) {
+                                  e.preventDefault();
+                                  updateActiveDocAttributes({
+                                    [newCaseAttrKey.trim()]: newCaseAttrVal.trim(),
+                                  });
+                                  setNewCaseAttrKey('');
+                                  setNewCaseAttrVal('');
+                                }
+                              }}
                               placeholder="Nilai (mis. Perempuan)"
-                              className="flex-1 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2 py-1 text-[11px]"
+                              className="flex-1 min-w-0 rounded-lg border border-stone-300 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 px-2.5 py-1.5 text-[11px]"
                             />
                             <button
                               type="button"
+                              disabled={!newCaseAttrKey.trim() || !newCaseAttrVal.trim()}
                               onClick={() => {
                                 if (!newCaseAttrKey.trim() || !newCaseAttrVal.trim()) return;
                                 updateActiveDocAttributes({
@@ -3662,9 +3797,10 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                                 setNewCaseAttrKey('');
                                 setNewCaseAttrVal('');
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-[#0F766E] text-white text-[11px] font-semibold hover:bg-[#115E59]"
+                              className="inline-flex items-center gap-1 px-1 py-1 text-[11px] font-semibold text-[#0F766E] dark:text-teal-400 hover:text-[#115E59] hover:underline whitespace-nowrap shrink-0 disabled:opacity-40 disabled:no-underline"
                             >
-                              + Atribut
+                              <Plus className="w-3 h-3" />
+                              <span>Atribut</span>
                             </button>
                           </div>
                         </div>
@@ -8640,6 +8776,56 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   >
                     <span>Ekstrak Lokal Cepat</span>
                   </button>
+                  {(documentGroups.length > 0 ||
+                    qualitative.documents.some((d) => Boolean(d.attributes.caseClassification))) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClearAllCaseClassificationsAndGroups(true);
+                        setShowGroupModal(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium text-red-600 hover:underline ml-auto"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Hapus Semua Klasifikasi</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!editingGroupId && documentGroups.length > 0 && (
+              <div className="space-y-1.5 text-xs">
+                <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Grup &amp; Klasifikasi Tersimpan ({documentGroups.length})
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {documentGroups.map((grp) => (
+                    <div
+                      key={grp.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-stone-200 dark:border-slate-700 bg-[#FBFBF9] dark:bg-slate-950 text-[11px]"
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: grp.color }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => openEditGroupModal(grp)}
+                        className="font-medium hover:underline"
+                      >
+                        {grp.name} ({grp.documentIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDocumentGroup(grp.id)}
+                        aria-label={`Hapus grup ${grp.name}`}
+                        className="text-slate-400 hover:text-red-600"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
