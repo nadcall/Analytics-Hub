@@ -30,6 +30,11 @@ import {
   Palette,
   BarChart3,
   Mic,
+  Video,
+  FileSpreadsheet,
+  Database,
+  Loader2,
+  Boxes,
   GitBranch,
   LayoutGrid,
   GraduationCap,
@@ -63,6 +68,12 @@ import {
   inferLocalCodeRelations,
   parseCodebookFile,
 } from '../../utils/qualitativeUtils';
+import {
+  exportQualitativeToFullXlsxBytes,
+  exportQualitativeToQdpxBytes,
+  exportQualitativeToSpssSavBytes,
+  parseSubtitleTranscriptText,
+} from '../../utils/interchangeExporters';
 import { triggerBlobDownload } from '../../utils/fileSystem';
 import {
   AI_CONFIG_EVENT,
@@ -72,6 +83,7 @@ import {
   invokeQualitativeGemini,
   setStoredAiKey,
   setStoredAiProvider,
+  transcribeMediaFile,
 } from '../../utils/geminiClient';
 import {
   splitTranscriptIntoChunks,
@@ -398,7 +410,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const codebookInputRef = useRef<HTMLInputElement | null>(null);
+  const [mediaImportingName, setMediaImportingName] = useState<string | null>(null);
 
   const activeDoc = useMemo(
     () =>
@@ -682,7 +696,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     setStoredAiKey(aiProvider, val.trim());
   };
 
-  // Multi-File Document Import (TXT / DOCX / PDF visual + text extraction)
+  // Multi-File Document & Media Import (TXT / DOCX / PDF / Audio / Video / SRT / VTT)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
@@ -694,28 +708,84 @@ export const QualitativeWorkspace: React.FC<Props> = ({
     const importedDocs: QualDocument[] = [];
     const failedMessages: string[] = [];
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      try {
-        const extracted = await extractTextFromUploadedDocument(file);
-        if (!extracted.content.trim() && !extracted.pdfBase64) {
-          failedMessages.push(`${file.name}: tidak berisi teks yang dapat diekstrak`);
-          continue;
+    const AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'ogg', 'oga', 'flac', 'aac', 'weba']);
+    const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v']);
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+        const isSubtitle = ext === 'srt' || ext === 'vtt';
+        const isAudio = file.type.startsWith('audio/') || AUDIO_EXTS.has(ext);
+        const isVideo = file.type.startsWith('video/') || VIDEO_EXTS.has(ext);
+
+        try {
+          if (isSubtitle) {
+            const raw = await file.text();
+            const transcript = parseSubtitleTranscriptText(raw);
+            if (!transcript.trim()) {
+              failedMessages.push(`${file.name}: tidak berisi teks transkrip/subtitle`);
+              continue;
+            }
+            importedDocs.push({
+              id: `qdoc_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+              title: file.name.replace(/\.[^.]+$/, ''),
+              sourceType: 'audio',
+              mediaFileName: file.name,
+              mediaMimeType: ext === 'vtt' ? 'text/vtt' : 'application/x-subrip',
+              content: transcript,
+              createdAt: new Date().toISOString(),
+              attributes: {},
+            });
+          } else if (isAudio || isVideo) {
+            setMediaImportingName(file.name);
+            const res = await transcribeMediaFile(file, {
+              lang,
+              studyProgram: aiStudyProgram.trim() || qualitative.studyProgram,
+              userApiKey: userGeminiKey,
+            });
+            if (!res.transcript.trim()) {
+              failedMessages.push(`${file.name}: transkripsi media menghasilkan teks kosong`);
+              continue;
+            }
+            importedDocs.push({
+              id: `qdoc_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+              title: file.name.replace(/\.[^.]+$/, ''),
+              sourceType: res.sourceType,
+              mediaMimeType: res.mimeType || file.type || undefined,
+              mediaFileName: file.name,
+              content: res.transcript,
+              createdAt: new Date().toISOString(),
+              attributes: {},
+            });
+          } else {
+            const extracted = await extractTextFromUploadedDocument(file);
+            if (!extracted.content.trim() && !extracted.pdfBase64) {
+              failedMessages.push(`${file.name}: tidak berisi teks yang dapat diekstrak`);
+              continue;
+            }
+            importedDocs.push({
+              id: `qdoc_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+              title: file.name.replace(/\.[^.]+$/, ''),
+              sourceType: extracted.sourceType,
+              content: extracted.content,
+              pdfBase64: extracted.pdfBase64,
+              pageCount: extracted.pageCount,
+              pageTexts: extracted.pageTexts,
+              createdAt: new Date().toISOString(),
+              attributes: {},
+            });
+          }
+        } catch (err) {
+          const msg = (err as Error).message;
+          failedMessages.push(`${file.name}: ${msg}`);
+          if (/api key|kunci|kuota|quota|429|openai|gemini/i.test(msg)) {
+            setShowAiDrawer(true);
+          }
         }
-        importedDocs.push({
-          id: `qdoc_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
-          title: file.name.replace(/\.[^.]+$/, ''),
-          sourceType: extracted.sourceType,
-          content: extracted.content,
-          pdfBase64: extracted.pdfBase64,
-          pageCount: extracted.pageCount,
-          pageTexts: extracted.pageTexts,
-          createdAt: new Date().toISOString(),
-          attributes: {},
-        });
-      } catch (err) {
-        failedMessages.push(`${file.name}: ${(err as Error).message}`);
       }
+    } finally {
+      setMediaImportingName(null);
     }
 
     if (importedDocs.length > 0) {
@@ -725,9 +795,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
       });
       setActiveDocId(importedDocs[0].id);
       setActiveTab('reader');
+      const mediaCount = importedDocs.filter(
+        (d) => d.sourceType === 'audio' || d.sourceType === 'video'
+      ).length;
       setStatusMessage(
         lang === 'id'
-          ? `${importedDocs.length} dokumen berhasil diimpor.`
+          ? mediaCount > 0
+            ? `${importedDocs.length} sumber berhasil diimpor (${mediaCount} media audio/video ditranskrip verbatim).`
+            : `${importedDocs.length} dokumen berhasil diimpor.`
           : `${importedDocs.length} document(s) imported.`
       );
     }
@@ -2484,12 +2559,20 @@ export const QualitativeWorkspace: React.FC<Props> = ({
 
         {/* Clean 3-Control Right Action Group */}
         <div className="flex items-center gap-1.5">
-          {/* Hidden multi-file & codebook inputs */}
+          {/* Hidden multi-file, audio/video media, & codebook inputs */}
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".txt,.md,.docx,.pdf"
+            accept=".txt,.md,.docx,.pdf,.srt,.vtt"
+            className="hidden"
+            onChange={handleFileUpload}
+          />
+          <input
+            ref={mediaInputRef}
+            type="file"
+            multiple
+            accept="audio/*,video/*,.mp3,.wav,.m4a,.ogg,.aac,.flac,.mp4,.mov,.webm,.mkv,.avi,.m4v,.srt,.vtt"
             className="hidden"
             onChange={handleFileUpload}
           />
@@ -2519,7 +2602,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             {openAddMenu && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setOpenAddMenu(false)} />
-                <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs">
+                <div className="absolute right-0 top-full mt-1.5 w-68 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -2541,6 +2624,26 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   >
                     <Upload className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>{lang === 'id' ? 'Multi-Impor TXT / DOCX / PDF' : 'Multi-Import Docs'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenAddMenu(false);
+                      mediaInputRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-teal-50 dark:hover:bg-teal-950/30 text-teal-800 dark:text-teal-300 font-medium"
+                  >
+                    <Video className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                    <div>
+                      <div>
+                        {lang === 'id'
+                          ? 'Impor Audio / Video (Transkrip AI)'
+                          : 'Import Audio / Video (AI Transcript)'}
+                      </div>
+                      <div className="text-[10px] font-normal text-slate-500">
+                        MP3 · WAV · M4A · MP4 · MOV · SRT/VTT
+                      </div>
+                    </div>
                   </button>
                   <button
                     type="button"
@@ -2603,7 +2706,88 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             {openExportMenu && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setOpenExportMenu(false)} />
-                <div className="absolute right-0 top-full mt-1.5 w-56 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs">
+                <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 shadow-lg py-1.5 z-40 text-xs">
+                  <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    CAQDAS · NVivo & ATLAS.ti
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setOpenExportMenu(false);
+                      const bytes = await exportQualitativeToQdpxBytes(projectName, qualitative);
+                      triggerBlobDownload(
+                        bytes,
+                        `${projectName}_nvivo_atlasti.qdpx`,
+                        'application/zip'
+                      );
+                      setStatusMessage(
+                        'Paket proyek REFI-QDA (.qdpx) siap dibuka langsung di NVivo dan ATLAS.ti.'
+                      );
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-start gap-2.5 hover:bg-teal-50 dark:hover:bg-teal-950/30"
+                  >
+                    <Boxes className="w-3.5 h-3.5 text-[#0F766E] mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                        NVivo / ATLAS.ti (.qdpx)
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Standar REFI-QDA: codebook, kutipan, relasi &amp; memo
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="my-1 border-t border-stone-200 dark:border-slate-800" />
+                  <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Statistik · Excel &amp; SPSS
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenExportMenu(false);
+                      const bytes = exportQualitativeToFullXlsxBytes(qualitative);
+                      triggerBlobDownload(
+                        bytes,
+                        `${projectName}_lengkap_kualitatif.xlsx`,
+                        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                      );
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-start gap-2.5 hover:bg-stone-100 dark:hover:bg-slate-800"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Excel Lengkap 6-Sheet (.xlsx)</div>
+                      <div className="text-[10px] text-slate-500">
+                        Codebook, kutipan, matriks dokumen, co-occurrence, word count
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenExportMenu(false);
+                      const bytes = exportQualitativeToSpssSavBytes(projectName, qualitative);
+                      triggerBlobDownload(
+                        bytes,
+                        `${projectName}_matriks_koding.sav`,
+                        'application/x-spss-sav'
+                      );
+                      setStatusMessage(
+                        'Matriks frekuensi koding per dokumen berhasil diekspor ke SPSS (.sav).'
+                      );
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-start gap-2.5 hover:bg-stone-100 dark:hover:bg-slate-800"
+                  >
+                    <Database className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-semibold">Matriks Koding → SPSS (.sav)</div>
+                      <div className="text-[10px] text-slate-500">
+                        Tabel kuantifikasi frekuensi kode siap uji di SPSS / JASP
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="my-1 border-t border-stone-200 dark:border-slate-800" />
                   <button
                     type="button"
                     onClick={() => {
@@ -2618,7 +2802,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-stone-100 dark:hover:bg-slate-800"
                   >
                     <Download className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Unduh Codebook (XLSX)</span>
+                    <span>Unduh Codebook Ringkas (XLSX)</span>
                   </button>
                   <button
                     type="button"
@@ -2658,6 +2842,15 @@ export const QualitativeWorkspace: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {mediaImportingName && (
+        <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200 border-b border-amber-200 dark:border-amber-900 flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>
+            Mentranskrip media audio/video <strong>{mediaImportingName}</strong> ke teks wawancara berlabel waktu...
+          </span>
+        </div>
+      )}
 
       {statusMessage && (
         <div className="px-4 py-2 bg-teal-50 dark:bg-teal-950/40 text-xs text-[#0F766E] dark:text-teal-300 border-b border-teal-200 dark:border-teal-900 flex items-center justify-between">
@@ -2786,11 +2979,27 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          {doc.sourceType === 'audio' ? (
+                            <Mic className="w-3.5 h-3.5 shrink-0 text-teal-600" />
+                          ) : doc.sourceType === 'video' ? (
+                            <Video className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                          ) : (
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                          )}
                           <span className="truncate">{doc.title}</span>
                           {doc.sourceType === 'pdf' && (
                             <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 shrink-0">
                               PDF
+                            </span>
+                          )}
+                          {doc.sourceType === 'audio' && (
+                            <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-teal-100 dark:bg-teal-900/40 text-teal-800 dark:text-teal-300 shrink-0">
+                              AUDIO
+                            </span>
+                          )}
+                          {doc.sourceType === 'video' && (
+                            <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/40 text-indigo-800 dark:text-indigo-300 shrink-0">
+                              VIDEO
                             </span>
                           )}
                         </div>
@@ -3040,6 +3249,14 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         >
                           <Upload className="w-3.5 h-3.5" />
                           <span>{lang === 'id' ? 'Multi-Impor TXT / DOCX / PDF' : 'Multi-Import Files'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => mediaInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-teal-300 dark:border-teal-800 text-teal-800 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 whitespace-nowrap"
+                        >
+                          <Video className="w-3.5 h-3.5" />
+                          <span>{lang === 'id' ? 'Impor Audio / Video' : 'Import Audio / Video'}</span>
                         </button>
                         <button
                           type="button"

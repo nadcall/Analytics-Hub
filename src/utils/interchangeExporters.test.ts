@@ -1,0 +1,188 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
+import {
+  exportQualitativeToQdpxBytes,
+  exportQualitativeToFullXlsxBytes,
+  exportQualitativeToSpssSavBytes,
+  parseSubtitleTranscriptText,
+} from './interchangeExporters';
+import { parseSpssSav } from './binaryParsers';
+import type { QualitativeWorkspaceData } from '../types/project';
+
+function createSampleQualitative(): QualitativeWorkspaceData {
+  return {
+    documents: [
+      {
+        id: 'doc_1',
+        title: 'Wawancara R1 <Klinis>',
+        sourceType: 'audio',
+        content:
+          '[00:05] Narasumber: Tekanan skripsi & tuntutan kerja membuat kualitas tidur terganggu.',
+        createdAt: '2026-12-08T01:00:00.000Z',
+        attributes: { participant: 'R1' },
+      },
+      {
+        id: 'doc_2',
+        title: 'Wawancara R2',
+        sourceType: 'video',
+        content: '[00:12] Narasumber: Dukungan teman sebaya membantu regulasi emosi.',
+        createdAt: '2026-12-08T01:10:00.000Z',
+        attributes: { participant: 'R2' },
+      },
+    ],
+    documentGroups: [
+      {
+        id: 'grp_1',
+        name: 'Mahasiswa S2',
+        color: '#0F766E',
+        description: 'Kelompok inti pascasarjana',
+        documentIds: ['doc_1', 'doc_2'],
+      },
+    ],
+    codes: [
+      {
+        id: 'c_parent',
+        name: 'Stres Akademik',
+        color: '#0F766E',
+        parentId: null,
+        definition: 'Beban tugas dan riset',
+      },
+      {
+        id: 'c_child',
+        name: 'Gangguan Tidur',
+        color: '#B45309',
+        parentId: 'c_parent',
+        definition: 'Insomnia akibat tenggat waktu',
+      },
+      {
+        id: 'c_support',
+        name: 'Dukungan Sosial',
+        color: '#4F46E5',
+        parentId: null,
+      },
+    ],
+    quotations: [
+      {
+        id: 'q_1',
+        documentId: 'doc_1',
+        startOffset: 20,
+        endOffset: 84,
+        exactText: 'Tekanan skripsi & tuntutan kerja membuat kualitas tidur terganggu',
+        codeIds: ['c_parent', 'c_child'],
+        comment: 'Konfirmasi gejala burnout fisik & emosional',
+        createdAt: '2026-12-08T01:15:00.000Z',
+      },
+      {
+        id: 'q_2',
+        documentId: 'doc_2',
+        startOffset: 20,
+        endOffset: 70,
+        exactText: 'Dukungan teman sebaya membantu regulasi emosi.',
+        codeIds: ['c_support'],
+        createdAt: '2026-12-08T01:16:00.000Z',
+      },
+    ],
+    memos: [
+      {
+        id: 'm_1',
+        title: 'Memo Teoretis Awal',
+        content: 'Dukungan sebaya berperan sebagai penyangga stres.',
+        linkedDocIds: ['doc_1', 'doc_2'],
+        linkedCodeIds: ['c_parent', 'c_support'],
+        linkedQuotationIds: ['q_1'],
+        createdAt: '2026-12-08T01:20:00.000Z',
+        updatedAt: '2026-12-08T01:20:00.000Z',
+      },
+    ],
+    relations: [
+      {
+        id: 'r_1',
+        sourceCodeId: 'c_support',
+        targetCodeId: 'c_parent',
+        relation: 'mitigates',
+        reason: 'Interaksi suportif menurunkan kelelahan emosional',
+        strength: 'high',
+      },
+    ],
+  };
+}
+
+test('exportQualitativeToQdpxBytes produces REFI-QDA 1.0 ZIP valid for NVivo & ATLAS.ti', async () => {
+  const qual = createSampleQualitative();
+  const qdpxBytes = await exportQualitativeToQdpxBytes('Studi Burnout & Klinis', qual);
+
+  const zip = await JSZip.loadAsync(qdpxBytes);
+  const qdeFile = zip.file('project.qde');
+  assert.ok(qdeFile, 'project.qde must exist inside .qdpx archive');
+
+  const qdeXml = await qdeFile.async('string');
+  assert.ok(qdeXml.includes('xmlns="urn:QDA-XML:project:1.0"'));
+  assert.ok(qdeXml.includes('Studi Burnout &amp; Klinis'));
+  assert.ok(qdeXml.includes('Wawancara R1 &lt;Klinis&gt;'));
+  assert.ok(qdeXml.includes('<CodeBook>'));
+  assert.ok(qdeXml.includes('name="Stres Akademik"'));
+  assert.ok(qdeXml.includes('name="Gangguan Tidur"'));
+  assert.ok(qdeXml.includes('<PlainTextSelection'));
+  assert.ok(qdeXml.includes('<Coding'));
+  assert.ok(qdeXml.includes('<Notes>'));
+  assert.ok(qdeXml.includes('Memo Teoretis Awal'));
+  assert.ok(qdeXml.includes('<Sets>'));
+  assert.ok(qdeXml.includes('Mahasiswa S2'));
+  assert.ok(qdeXml.includes('<Links>'));
+  assert.ok(qdeXml.includes('name="mitigates"'));
+
+  const sourceFiles = Object.keys(zip.files).filter((f) => f.startsWith('sources/') && f.endsWith('.txt'));
+  assert.equal(sourceFiles.length, 2);
+});
+
+test('exportQualitativeToFullXlsxBytes builds all 6 analytical sheets cleanly', () => {
+  const qual = createSampleQualitative();
+  const xlsxBytes = exportQualitativeToFullXlsxBytes(qual);
+  const wb = XLSX.read(xlsxBytes, { type: 'array' });
+
+  assert.deepEqual(wb.SheetNames, [
+    'Codebook',
+    'Kutipan_Koding',
+    'Matriks_Kode_Dokumen',
+    'Matriks_CoOccurrence',
+    'Relasi_Network',
+    'Word_Count',
+  ]);
+
+  const codebookRows = XLSX.utils.sheet_to_json(wb.Sheets.Codebook) as Record<string, unknown>[];
+  assert.equal(codebookRows.length, 3);
+  const quoteRows = XLSX.utils.sheet_to_json(wb.Sheets.Kutipan_Koding) as Record<string, unknown>[];
+  assert.equal(quoteRows.length, 2);
+});
+
+test('exportQualitativeToSpssSavBytes round-trips through parseSpssSav with document code frequencies', () => {
+  const qual = createSampleQualitative();
+  const savBytes = exportQualitativeToSpssSavBytes('Burnout', qual);
+  const parsed = parseSpssSav(savBytes.buffer as ArrayBuffer);
+
+  assert.equal(parsed.rows.length, 2);
+  // Base 5 columns + 3 codebook theme columns
+  assert.equal(parsed.variables.length, 8);
+  assert.equal(parsed.rows[0][parsed.variables[4].name], 1); // total_quotes for doc_1
+  assert.equal(parsed.rows[0][parsed.variables[5].name], 1); // c_parent count in doc_1
+  assert.equal(parsed.rows[1][parsed.variables[5].name], 0); // c_parent count in doc_2
+});
+
+test('parseSubtitleTranscriptText converts .srt and .vtt into clean timestamped dialogue', () => {
+  const srt = [
+    '1',
+    '00:00:02,500 --> 00:00:05,200',
+    '<i>Pewawancara:</i> Bagaimana pengalaman Anda selama semester ini?',
+    '',
+    '2',
+    '00:00:06,000 --> 00:00:10,500',
+    'Narasumber: Beban tugas akhir cukup menguras energi.',
+  ].join('\n');
+
+  const out = parseSubtitleTranscriptText(srt);
+  assert.ok(out.includes('[00:00:02] Pewawancara: Bagaimana pengalaman Anda selama semester ini?'));
+  assert.ok(out.includes('[00:00:06] Narasumber: Beban tugas akhir cukup menguras energi.'));
+  assert.ok(!out.includes('<i>'));
+});

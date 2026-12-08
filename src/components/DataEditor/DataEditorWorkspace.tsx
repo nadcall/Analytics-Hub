@@ -20,6 +20,7 @@ import {
   DataRow,
   InterfaceStyle,
   Language,
+  SavedAnalysisRecord,
   VariableMeta,
   WorkspaceModule,
 } from '../../types/project';
@@ -43,6 +44,7 @@ interface Props {
   projectName: string;
   variables: VariableMeta[];
   rows: DataRow[];
+  analyses?: SavedAnalysisRecord[];
   activeFilter: string;
   canUndo: boolean;
   canRedo: boolean;
@@ -60,6 +62,7 @@ export const DataEditorWorkspace: React.FC<Props> = ({
   projectName,
   variables,
   rows,
+  analyses,
   activeFilter,
   canUndo,
   canRedo,
@@ -803,6 +806,7 @@ export const DataEditorWorkspace: React.FC<Props> = ({
         projectName={projectName}
         variables={variables}
         rows={rows}
+        analyses={analyses}
         onClose={() => setIoModal(null)}
         onImported={(vars, importedRows, fmt) =>
           onUpdateDataset(vars, importedRows, `Impor ${fmt}`)

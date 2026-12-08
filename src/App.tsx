@@ -706,6 +706,7 @@ export default function App() {
                       onUndo={handleUndo}
                       onRedo={handleRedo}
                       onUpdateDataset={handleUpdateDataset}
+                      analyses={activeProject.analyses}
                       onUpdateFilter={(filterExpr) =>
                         setActiveProject((prev) =>
                           prev ? { ...prev, activeFilter: filterExpr } : prev

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
 import {
   parseCsvText,
   parseJsonText,
@@ -7,8 +8,11 @@ import {
   parseStataDta,
   exportDatasetToCsv,
   exportDatasetToXlsxBytes,
+  exportDatasetToRichXlsxBytes,
+  exportDatasetToSpssSavBytes,
   parseXlsxBuffer,
 } from './binaryParsers';
+import type { VariableMeta, DataRow } from '../types/project';
 
 test('parseCsvText and exportDatasetToCsv round-trip cleanly', () => {
   const csv = 'id,nama,skor\n1,Adi,85.5\n2,Budi,90\n';
@@ -137,4 +141,82 @@ test('parseStataDta parses a synthetic Stata XML-envelope .dta file', () => {
   assert.equal(parsed.rows.length, 2);
   assert.equal(parsed.rows[0].umur, 22);
   assert.equal(parsed.rows[1].umur, 35);
+});
+
+test('exportDatasetToSpssSavBytes and parseSpssSav round-trip numeric, string >8 chars, labels, and missing values', () => {
+  const variables: VariableMeta[] = [
+    {
+      id: 'v1',
+      name: 'responden_nama',
+      type: 'string',
+      width: 24,
+      decimals: 0,
+      label: 'Nama Lengkap Narasumber',
+      valueLabels: {},
+      missingValues: [],
+      columns: 16,
+      align: 'left',
+      measure: 'nominal',
+      role: 'input',
+    },
+    {
+      id: 'v2',
+      name: 'skor_stres',
+      type: 'numeric',
+      width: 8,
+      decimals: 2,
+      label: 'Skor Stres Akademik',
+      valueLabels: { '1': 'Rendah', '5': 'Tinggi' },
+      missingValues: [99],
+      columns: 12,
+      align: 'right',
+      measure: 'scale',
+      role: 'input',
+    },
+  ];
+  const rows: DataRow[] = [
+    { responden_nama: 'Mahasiswa Klinis 01', skor_stres: 4.5 },
+    { responden_nama: 'Budi', skor_stres: null },
+    { responden_nama: 'Citra Lestari', skor_stres: 5 },
+  ];
+
+  const savBytes = exportDatasetToSpssSavBytes(variables, rows, 'Uji SPSS Roundtrip');
+  const parsed = parseSpssSav(savBytes.buffer as ArrayBuffer);
+
+  assert.equal(parsed.variables.length, 2);
+  assert.equal(parsed.variables[0].type, 'string');
+  assert.equal(parsed.variables[0].label, 'Nama Lengkap Narasumber');
+  assert.equal(parsed.variables[1].type, 'numeric');
+  assert.equal(parsed.variables[1].label, 'Skor Stres Akademik');
+  assert.equal(parsed.variables[1].valueLabels['1'], 'Rendah');
+  assert.equal(parsed.variables[1].valueLabels['5'], 'Tinggi');
+  assert.deepEqual(parsed.variables[1].missingValues, [99]);
+
+  assert.equal(parsed.rows.length, 3);
+  const strCol = parsed.variables[0].name;
+  const numCol = parsed.variables[1].name;
+  assert.equal(parsed.rows[0][strCol], 'Mahasiswa Klinis 01');
+  assert.equal(parsed.rows[0][numCol], 4.5);
+  assert.equal(parsed.rows[1][strCol], 'Budi');
+  assert.equal(parsed.rows[1][numCol], null);
+  assert.equal(parsed.rows[2][strCol], 'Citra Lestari');
+  assert.equal(parsed.rows[2][numCol], 5);
+});
+
+test('exportDatasetToRichXlsxBytes generates Dataset, Kamus_Variabel, and Output_Statistik sheets', () => {
+  const parsed = parseCsvText('kode,skor\nA1,12\nA2,18\n');
+  const bytes = exportDatasetToRichXlsxBytes(parsed.variables, parsed.rows, [
+    {
+      title: 'Uji t Independen',
+      testType: 'independent_t',
+      summaryText: 't(18) = 2.41, p = .027',
+      interpretationId: 'Terdapat perbedaan signifikan antar kelompok.',
+    },
+  ]);
+
+  const wb = XLSX.read(bytes, { type: 'array' });
+  assert.deepEqual(wb.SheetNames, ['Dataset', 'Kamus_Variabel', 'Output_Statistik']);
+  const statSheet = XLSX.utils.sheet_to_json(wb.Sheets.Output_Statistik) as Record<string, unknown>[];
+  assert.equal(statSheet.length, 1);
+  assert.equal(statSheet[0].Judul_Analisis, 'Uji t Independen');
 });

@@ -693,7 +693,7 @@ function parseStataClassicDta(buffer: ArrayBuffer): ParsedDataset {
 }
 
 // ============================================================================
-// EXPORTS (CSV, XLSX, JSON)
+// EXPORTS (CSV, XLSX, SPSS .SAV, JSON)
 // ============================================================================
 
 export function exportDatasetToCsv(variables: VariableMeta[], rows: DataRow[]): string {
@@ -710,4 +710,276 @@ export function exportDatasetToXlsxBytes(variables: VariableMeta[], rows: DataRo
   XLSX.utils.book_append_sheet(wb, ws, 'Dataset');
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
   return new Uint8Array(out);
+}
+
+export function exportDatasetToRichXlsxBytes(
+  variables: VariableMeta[],
+  rows: DataRow[],
+  analyses?: { title: string; testType: string; summaryText: string; interpretationId: string }[]
+): Uint8Array {
+  const wb = XLSX.utils.book_new();
+  const fields = variables.map((v) => v.name);
+  const aoa = [fields, ...rows.map((r) => fields.map((f) => r[f] ?? ''))];
+  const wsData = XLSX.utils.aoa_to_sheet(aoa);
+  XLSX.utils.book_append_sheet(wb, wsData, 'Dataset');
+
+  const metaAoa: (string | number)[][] = [
+    ['Nama_Variabel', 'Tipe', 'Lebar', 'Desimal', 'Label_Variabel', 'Skala_Ukur', 'Label_Nilai', 'Missing_Values'],
+    ...variables.map((v) => [
+      v.name,
+      v.type,
+      v.width,
+      v.decimals,
+      v.label || '',
+      v.measure,
+      Object.entries(v.valueLabels ?? {})
+        .map(([k, lbl]) => `${k}=${lbl}`)
+        .join('; '),
+      (v.missingValues ?? []).join(', '),
+    ]),
+  ];
+  const wsMeta = XLSX.utils.aoa_to_sheet(metaAoa);
+  XLSX.utils.book_append_sheet(wb, wsMeta, 'Kamus_Variabel');
+
+  if (analyses && analyses.length > 0) {
+    const statAoa: (string | number)[][] = [
+      ['Judul_Analisis', 'Jenis_Uji', 'Ringkasan_Output', 'Interpretasi'],
+      ...analyses.map((a) => [a.title, a.testType, a.summaryText, a.interpretationId]),
+    ];
+    const wsStat = XLSX.utils.aoa_to_sheet(statAoa);
+    XLSX.utils.book_append_sheet(wb, wsStat, 'Output_Statistik');
+  }
+
+  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+  return new Uint8Array(out);
+}
+
+/**
+ * Writes a standard binary IBM SPSS System File (.sav, $FL2 little-endian uncompressed)
+ * compatible with IBM SPSS Statistics, PSPP, JASP, Jamovi, R (haven), and parseSpssSav().
+ */
+export function exportDatasetToSpssSavBytes(
+  variables: VariableMeta[],
+  rows: DataRow[],
+  datasetLabel = 'AnalyticsHub nothing. by nad'
+): Uint8Array {
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+
+  const pushBytes = (arr: Uint8Array) => chunks.push(arr);
+  const pushInt32 = (val: number) => {
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setInt32(0, val, true);
+    chunks.push(new Uint8Array(buf));
+  };
+  const pushFloat64 = (val: number) => {
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setFloat64(0, val, true);
+    chunks.push(new Uint8Array(buf));
+  };
+  const pushAsciiFixed = (str: string, len: number, padByte = 0x20) => {
+    const out = new Uint8Array(len);
+    out.fill(padByte);
+    const raw = enc.encode(str);
+    out.set(raw.subarray(0, len));
+    chunks.push(out);
+  };
+
+  interface PreparedVar {
+    meta: VariableMeta;
+    shortName: string;
+    isString: boolean;
+    strWidth: number; // byte width >= 8 if string
+    slotsCount: number; // 1 for numeric, ceil(strWidth/8) for string
+    primarySlotIdx: number; // 0-based
+    numericMissing: number[];
+  }
+
+  const usedShort = new Set<string>();
+  const makeShortSpssName = (rawName: string, idx: number): string => {
+    let base = rawName
+      .toUpperCase()
+      .replace(/[^A-Z0-9_]/g, '_')
+      .replace(/^[^A-Z]+/, '');
+    if (!base) base = `V${idx + 1}`;
+    let candidate = base.slice(0, 8);
+    let suffix = 1;
+    while (usedShort.has(candidate)) {
+      const suf = String(suffix++);
+      candidate = `${base.slice(0, 8 - suf.length)}${suf}`;
+    }
+    usedShort.add(candidate);
+    return candidate;
+  };
+
+  const prepared: PreparedVar[] = [];
+  let totalSlots = 0;
+
+  variables.forEach((v, idx) => {
+    const isString = v.type !== 'numeric';
+    let strWidth = 0;
+    let slotsCount = 1;
+    if (isString) {
+      let maxBytes = Math.max(8, Math.min(255, v.width || 16));
+      for (const r of rows) {
+        const val = r[v.name];
+        if (val !== null && val !== undefined) {
+          const bLen = enc.encode(String(val)).length;
+          if (bLen > maxBytes) maxBytes = Math.min(255, bLen);
+        }
+      }
+      strWidth = maxBytes;
+      slotsCount = Math.max(1, Math.ceil(strWidth / 8));
+    }
+
+    const numericMissing = !isString
+      ? (v.missingValues ?? [])
+          .map((m) => Number(m))
+          .filter((n) => Number.isFinite(n))
+          .slice(0, 3)
+      : [];
+
+    prepared.push({
+      meta: v,
+      shortName: makeShortSpssName(v.name, idx),
+      isString,
+      strWidth,
+      slotsCount,
+      primarySlotIdx: totalSlots,
+      numericMissing,
+    });
+    totalSlots += slotsCount;
+  });
+
+  // 1. Header Record (176 bytes)
+  pushAsciiFixed('$FL2', 4);
+  pushAsciiFixed('@(#) SPSS DATA FILE - AnalyticsHub nothing. by nad', 60);
+  pushInt32(2); // layoutCode = 2 (standard IEEE754 LE)
+  pushInt32(totalSlots); // nominalCaseSize
+  pushInt32(0); // compression = 0 (uncompressed for maximum compatibility)
+  pushInt32(0); // weightIndex
+  pushInt32(rows.length); // ncases
+  pushFloat64(100); // bias
+  pushAsciiFixed('08 Dec 26', 9);
+  pushAsciiFixed('04:00:00', 8);
+  pushAsciiFixed(datasetLabel, 64);
+  pushBytes(new Uint8Array(3)); // header padding to 176 bytes
+
+  // 2. Variable Records (Type 2)
+  for (const pv of prepared) {
+    pushInt32(2);
+    pushInt32(pv.isString ? pv.strWidth : 0);
+    const labelBytes = pv.meta.label ? enc.encode(pv.meta.label).subarray(0, 255) : new Uint8Array(0);
+    pushInt32(labelBytes.length > 0 ? 1 : 0);
+    pushInt32(pv.numericMissing.length);
+
+    if (pv.isString) {
+      const aFmt = (1 << 16) | ((Math.min(255, pv.strWidth) & 0xff) << 8);
+      pushInt32(aFmt);
+      pushInt32(aFmt);
+    } else {
+      const dec = Math.max(0, Math.min(16, pv.meta.decimals || 0));
+      const wid = Math.max(dec + 2, Math.min(40, pv.meta.width || 10));
+      const fFmt = (5 << 16) | ((wid & 0xff) << 8) | (dec & 0xff);
+      pushInt32(fFmt);
+      pushInt32(fFmt);
+    }
+
+    pushAsciiFixed(pv.shortName, 8);
+
+    if (labelBytes.length > 0) {
+      pushInt32(labelBytes.length);
+      const paddedLen = Math.ceil(labelBytes.length / 4) * 4;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(labelBytes);
+      pushBytes(buf);
+    }
+
+    for (const mv of pv.numericMissing) {
+      pushFloat64(mv);
+    }
+
+    // String continuation slots if strWidth > 8
+    for (let s = 1; s < pv.slotsCount; s++) {
+      pushInt32(2);
+      pushInt32(-1);
+      pushInt32(0);
+      pushInt32(0);
+      pushInt32(0);
+      pushInt32(0);
+      pushAsciiFixed('', 8);
+    }
+  }
+
+  // 3. Value Labels Records (Type 3 + Type 4) for numeric variables
+  for (const pv of prepared) {
+    if (pv.isString) continue;
+    const entries = Object.entries(pv.meta.valueLabels ?? {})
+      .map(([k, text]) => ({ num: Number(k), text: String(text).trim() }))
+      .filter((e) => Number.isFinite(e.num) && e.text.length > 0);
+    if (entries.length === 0) continue;
+
+    pushInt32(3);
+    pushInt32(entries.length);
+    for (const entry of entries) {
+      pushFloat64(entry.num);
+      const tBytes = enc.encode(entry.text).subarray(0, 120);
+      const total = 1 + tBytes.length;
+      const padded = Math.ceil(total / 8) * 8;
+      const lblBuf = new Uint8Array(padded);
+      lblBuf[0] = tBytes.length;
+      lblBuf.set(tBytes, 1);
+      pushBytes(lblBuf);
+    }
+    pushInt32(4);
+    pushInt32(1);
+    pushInt32(pv.primarySlotIdx + 1); // 1-based slot index
+  }
+
+  // 4. Extension Record Type 7 Subtype 13 (Long Variable Names for IBM SPSS)
+  if (prepared.length > 0) {
+    const mappingStr = prepared.map((pv) => `${pv.shortName}=${pv.meta.name}`).join('\t');
+    const mappingBytes = enc.encode(mappingStr);
+    pushInt32(7);
+    pushInt32(13);
+    pushInt32(1);
+    pushInt32(mappingBytes.length);
+    pushBytes(mappingBytes);
+  }
+
+  // 5. Dictionary Termination (Type 999)
+  pushInt32(999);
+  pushInt32(0);
+
+  // 6. Case Data Records (uncompressed)
+  for (const row of rows) {
+    for (const pv of prepared) {
+      const rawVal = row[pv.meta.name];
+      if (!pv.isString) {
+        const num =
+          rawVal === null || rawVal === undefined || rawVal === ''
+            ? NaN
+            : typeof rawVal === 'number'
+              ? rawVal
+              : Number(rawVal);
+        pushFloat64(Number.isFinite(num) ? num : -Number.MAX_VALUE);
+      } else {
+        const str = rawVal === null || rawVal === undefined ? '' : String(rawVal);
+        const encoded = enc.encode(str).subarray(0, pv.slotsCount * 8);
+        const buf = new Uint8Array(pv.slotsCount * 8);
+        buf.fill(0x20);
+        buf.set(encoded);
+        pushBytes(buf);
+      }
+    }
+  }
+
+  const totalBytes = chunks.reduce((acc, c) => acc + c.length, 0);
+  const out = new Uint8Array(totalBytes);
+  let cursor = 0;
+  for (const c of chunks) {
+    out.set(c, cursor);
+    cursor += c.length;
+  }
+  return out;
 }

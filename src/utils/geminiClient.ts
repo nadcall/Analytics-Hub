@@ -450,3 +450,173 @@ export async function fetchLiveScholarlyLiterature(
   }
   return fetchScholarlyLiterature(input);
 }
+
+function inferBrowserMediaMime(file: File): string {
+  const raw = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (raw.startsWith('audio/') || raw.startsWith('video/')) return raw;
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const map: Record<string, string> = {
+    mp3: 'audio/mp3',
+    wav: 'audio/wav',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    flac: 'audio/flac',
+    weba: 'audio/webm',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
+  };
+  return map[ext] || '';
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export async function transcribeMediaFile(
+  file: File,
+  opts?: { lang?: 'id' | 'en'; studyProgram?: string; userApiKey?: string }
+): Promise<{
+  transcript: string;
+  sourceType: 'audio' | 'video';
+  mimeType: string;
+}> {
+  const provider = getStoredAiProvider();
+  const trimmedKey = (opts?.userApiKey ?? getStoredAiKey(provider)).trim();
+  const mimeType = inferBrowserMediaMime(file);
+  if (!mimeType) {
+    throw new Error(
+      `Format ${file.name} tidak dikenali sebagai audio/video. Gunakan MP3, WAV, M4A, OGG, MP4, MOV, atau WEBM.`
+    );
+  }
+  if (file.size > 44 * 1024 * 1024) {
+    throw new Error(
+      `Ukuran file "${file.name}" (${Math.round(file.size / 1024 / 1024)} MB) melebihi batas unggahan 44 MB. Kompres audio/video terlebih dahulu.`
+    );
+  }
+
+  const buffer = await file.arrayBuffer();
+  let backendReturnedNonJson = false;
+
+  try {
+    const resp = await fetch('/api/media/transcribe', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-media-filename': encodeURIComponent(file.name),
+        'x-media-mime': mimeType,
+        'x-media-lang': opts?.lang === 'en' ? 'en' : 'id',
+        'x-ai-provider': provider,
+        ...(opts?.studyProgram ? { 'x-study-program': encodeURIComponent(opts.studyProgram) } : {}),
+        ...(trimmedKey ? { 'x-user-ai-key': trimmedKey } : {}),
+      },
+      body: buffer,
+    });
+    const raw = await resp.text();
+    if (!/^\s*</.test(raw) && raw.trim()) {
+      const parsed = JSON.parse(raw) as {
+        transcript?: string;
+        sourceType?: 'audio' | 'video';
+        mimeType?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(parsed.error || `Gagal mentranskripsi media (${resp.status}).`);
+      }
+      if (parsed.transcript?.trim()) {
+        return {
+          transcript: parsed.transcript.trim(),
+          sourceType:
+            parsed.sourceType ?? (mimeType.startsWith('video/') ? 'video' : 'audio'),
+          mimeType: parsed.mimeType ?? mimeType,
+        };
+      }
+    } else {
+      backendReturnedNonJson = true;
+    }
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      !/failed to fetch|networkerror|load failed|json|unexpected token/i.test(err.message)
+    ) {
+      throw err;
+    }
+    backendReturnedNonJson = true;
+  }
+
+  if (backendReturnedNonJson) {
+    if (!trimmedKey) {
+      throw new Error(
+        'Server transkripsi lokal tidak merespons. Masukkan API Key Gemini atau OpenAI di panel AI untuk mentranskripsi file audio/video.'
+      );
+    }
+    const isVideo = mimeType.startsWith('video/');
+    if (provider === 'openai') {
+      const form = new FormData();
+      form.append('file', new Blob([buffer], { type: mimeType }), file.name);
+      form.append('model', 'whisper-1');
+      const resp = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${trimmedKey}` },
+        body: form,
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        text?: string;
+        error?: { message?: string };
+      };
+      if (!resp.ok) {
+        throw new Error(data?.error?.message || `OpenAI Whisper error (${resp.status})`);
+      }
+      return {
+        transcript: (data.text ?? '').trim(),
+        sourceType: isVideo ? 'video' : 'audio',
+        mimeType,
+      };
+    }
+
+    if (provider === 'gemini') {
+      const ai = new GoogleGenAI({ apiKey: trimmedKey });
+      const b64 = arrayBufferToBase64(buffer);
+      const models = isVideo
+        ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+        : ['gemini-3.5-transcribe', 'gemini-4-hydrogen'];
+      for (const model of models) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                { inlineData: { mimeType, data: b64 } },
+                {
+                  text: `Transkripsikan rekaman ${isVideo ? 'video' : 'audio'} ini secara verbatim dengan format [MM:SS] Pembicara: teks.`,
+                },
+              ],
+            },
+          });
+          if (response.text?.trim()) {
+            return {
+              transcript: response.text.trim(),
+              sourceType: isVideo ? 'video' : 'audio',
+              mimeType,
+            };
+          }
+        } catch {
+          // try fallback model
+        }
+      }
+    }
+  }
+
+  throw new Error('Gagal mentranskripsi file audio/video.');
+}

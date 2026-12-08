@@ -173,8 +173,261 @@ async function runClaudeRequest(
   throw lastErr;
 }
 
+function inferMediaMimeFromName(fileName: string, rawMime: string): string {
+  const cleanMime = rawMime.split(';')[0].trim().toLowerCase();
+  if (cleanMime.startsWith('audio/') || cleanMime.startsWith('video/')) {
+    return cleanMime;
+  }
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  const map: Record<string, string> = {
+    mp3: 'audio/mp3',
+    wav: 'audio/wav',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    flac: 'audio/flac',
+    weba: 'audio/webm',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+    avi: 'video/x-msvideo',
+  };
+  return map[ext] || '';
+}
+
+function formatMediaTimestamp(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 async function createApp() {
   const app = express();
+
+  // Audio & Video transcription endpoint (raw binary up to 45 MB, mounted before express.json)
+  app.post(
+    '/api/media/transcribe',
+    express.raw({ type: () => true, limit: '45mb' }),
+    async (req, res) => {
+      const safeDecode = (val: string | undefined, fallback: string) => {
+        if (!val) return fallback;
+        try {
+          return decodeURIComponent(val);
+        } catch {
+          return val;
+        }
+      };
+      const rawName = safeDecode(req.header('x-media-filename'), 'rekaman').slice(0, 180);
+      const rawMime = req.header('x-media-mime') || '';
+      const mimeType = inferMediaMimeFromName(rawName, rawMime);
+      const lang = req.header('x-media-lang') === 'en' ? 'en' : 'id';
+      const studyProgram = safeDecode(req.header('x-study-program'), '').slice(0, 140);
+
+      if (!mimeType || (!mimeType.startsWith('audio/') && !mimeType.startsWith('video/'))) {
+        res.status(400).json({
+          error:
+            'Format media tidak didukung. Gunakan file audio (.mp3, .wav, .m4a, .ogg, .aac, .flac) atau video (.mp4, .mov, .webm, .mkv).',
+        });
+        return;
+      }
+
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buffer.length === 0) {
+        res.status(400).json({ error: 'File media kosong atau gagal dibaca.' });
+        return;
+      }
+
+      const rawProvider = req.header('x-ai-provider')?.trim().toLowerCase();
+      const requestedProvider: AiProvider =
+        rawProvider === 'openai' || rawProvider === 'claude' ? rawProvider : 'gemini';
+      const userKey = req.header('x-user-ai-key')?.trim() || '';
+
+      // Claude does not provide an audio/video transcription API; use server Gemini key if available
+      let effectiveProvider: AiProvider = requestedProvider;
+      let keySource: 'user' | 'server' = userKey ? 'user' : 'server';
+      let apiKey = userKey || resolveServerEnvKey(effectiveProvider);
+
+      if (effectiveProvider === 'claude') {
+        const serverGem = resolveServerEnvKey('gemini');
+        if (serverGem) {
+          effectiveProvider = 'gemini';
+          apiKey = serverGem;
+          keySource = 'server';
+        } else {
+          res.status(400).json({
+            error:
+              'Transkripsi audio/video membutuhkan Gemini atau OpenAI API Key (pilih Gemini atau OpenAI di panel API).',
+            keySource: 'user',
+          });
+          return;
+        }
+      }
+
+      if (!apiKey) {
+        const pLabel = effectiveProvider === 'openai' ? 'OpenAI' : 'Gemini';
+        res.status(400).json({
+          error: `API Key ${pLabel} belum tersedia untuk transkripsi audio/video. Masukkan API Key ${pLabel} di panel AI.`,
+          keySource,
+        });
+        return;
+      }
+
+      try {
+        if (effectiveProvider === 'openai') {
+          const form = new FormData();
+          form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), rawName);
+          form.append('model', 'whisper-1');
+          form.append('response_format', 'verbose_json');
+          if (lang === 'id') form.append('language', 'id');
+
+          const resp = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: form,
+          });
+          const data = (await resp.json().catch(() => ({}))) as {
+            text?: string;
+            segments?: { start?: number; text?: string }[];
+            error?: { message?: string };
+          };
+          if (!resp.ok) {
+            throw new Error(data?.error?.message || `OpenAI Whisper error (${resp.status})`);
+          }
+          const formatted =
+            Array.isArray(data.segments) && data.segments.length > 0
+              ? data.segments
+                  .map((seg) => {
+                    const ts = formatMediaTimestamp(Number(seg.start ?? 0));
+                    return `[${ts}] ${(seg.text ?? '').trim()}`;
+                  })
+                  .filter(Boolean)
+                  .join('\n')
+              : (data.text ?? '').trim();
+
+          res.json({
+            transcript: formatted,
+            sourceType: mimeType.startsWith('video/') ? 'video' : 'audio',
+            mimeType,
+          });
+          return;
+        }
+
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+
+        const isVideo = mimeType.startsWith('video/');
+        const prompt =
+          lang === 'id'
+            ? `Transkripsikan rekaman ${isVideo ? 'video' : 'audio'} wawancara/riset ini secara verbatim dan akurat dalam Bahasa Indonesia (atau sesuai bahasa asli pembicara bila berbahasa Inggris/daerah).${
+                studyProgram ? ` Konteks disiplin ilmu: ${studyProgram}.` : ''
+              }
+ATURAN FORMAT WAJIB:
+1. Sertakan penanda waktu [MM:SS] dan label pembicara di setiap pergantian giliran bicara (misal: [00:00] Pewawancara: ... dan [00:14] Narasumber: ...).
+2. Jika lebih dari satu responden, bedakan konsisten sebagai Narasumber 1, Narasumber 2, dst.
+3. Jangan meringkas atau membuang kalimat bermakna—tulis lengkap kata demi kata.${
+                isVideo
+                  ? '\n4. Jika ada ekspresi wajah, gestur penting, atau teks/slide di layar video yang relevan dengan makna wawancara, sisipkan singkat dalam tanda kurung siku [Visual: ...].'
+                  : ''
+              }`
+            : `Transcribe this ${isVideo ? 'video' : 'audio'} research recording verbatim with [MM:SS] timestamps and consistent speaker labels (e.g., [00:00] Interviewer: ..., [00:12] Participant: ...).${
+                isVideo ? ' Include concise [Visual: ...] cues for key slides or non-verbal reactions if relevant.' : ''
+              }`;
+
+        const candidateModels = isVideo
+          ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
+          : ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+
+        let mediaPart:
+          | { inlineData: { mimeType: string; data: string } }
+          | { fileData: { mimeType: string; fileUri: string } };
+        let uploadedFileName: string | undefined;
+
+        if (buffer.byteLength <= 15 * 1024 * 1024) {
+          mediaPart = {
+            inlineData: {
+              mimeType,
+              data: buffer.toString('base64'),
+            },
+          };
+        } else {
+          const uploaded = await ai.files.upload({
+            file: new Blob([new Uint8Array(buffer)], { type: mimeType }),
+            config: { mimeType, displayName: rawName },
+          });
+          uploadedFileName = uploaded.name;
+          let activeFile = uploaded;
+          const deadline = Date.now() + 60_000;
+          while (activeFile.state === 'PROCESSING' && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 1500));
+            if (!activeFile.name) break;
+            activeFile = await ai.files.get({ name: activeFile.name });
+          }
+          if (activeFile.state === 'FAILED' || !activeFile.uri) {
+            throw new Error('Gagal memproses file media berukuran besar di Gemini File API.');
+          }
+          mediaPart = {
+            fileData: {
+              mimeType: activeFile.mimeType || mimeType,
+              fileUri: activeFile.uri,
+            },
+          };
+        }
+
+        try {
+          let lastErr: unknown;
+          for (const model of candidateModels) {
+            try {
+              const response = await ai.models.generateContent({
+                model,
+                contents: {
+                  parts: [mediaPart, { text: prompt }],
+                },
+              });
+              const transcript = (response.text ?? '').trim();
+              if (!transcript) {
+                throw new Error('Model tidak menghasilkan teks transkrip dari media.');
+              }
+              res.json({
+                transcript,
+                sourceType: isVideo ? 'video' : 'audio',
+                mimeType,
+              });
+              return;
+            } catch (err) {
+              lastErr = err;
+              const rawMsg = err instanceof Error ? err.message : String(err);
+              const retryable = /404|400|503|429|quota|unsupported|model|not found|unavailable/i.test(
+                rawMsg
+              );
+              if (!retryable) throw err;
+            }
+          }
+          throw lastErr;
+        } finally {
+          if (uploadedFileName) {
+            ai.files.delete({ name: uploadedFileName }).catch(() => {});
+          }
+        }
+      } catch (err) {
+        const formatted = formatGeminiErrorMessage(err, effectiveProvider, keySource);
+        res.status(formatted.isKeyError ? 400 : formatted.isQuotaError ? 429 : 502).json({
+          error: formatted.message,
+          keySource,
+        });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '4mb' }));
 
   // Stateless multi-provider AI endpoint for Qualitative Analysis (Gemini, OpenAI, Claude).

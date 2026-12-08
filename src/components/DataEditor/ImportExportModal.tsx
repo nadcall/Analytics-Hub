@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Upload, Download, X, FileSpreadsheet } from 'lucide-react';
-import { DataRow, Language, VariableMeta } from '../../types/project';
+import { Upload, Download, X, FileSpreadsheet, Database } from 'lucide-react';
+import { DataRow, Language, SavedAnalysisRecord, VariableMeta } from '../../types/project';
 import {
   exportDatasetToCsv,
-  exportDatasetToXlsxBytes,
+  exportDatasetToRichXlsxBytes,
+  exportDatasetToSpssSavBytes,
   parseCsvText,
   parseJsonText,
   parseSpssSav,
@@ -18,6 +19,7 @@ interface Props {
   projectName: string;
   variables: VariableMeta[];
   rows: DataRow[];
+  analyses?: SavedAnalysisRecord[];
   onClose: () => void;
   onImported: (vars: VariableMeta[], rows: DataRow[], format: string) => void;
 }
@@ -48,6 +50,7 @@ export const ImportExportModal: React.FC<Props> = ({
   projectName,
   variables,
   rows,
+  analyses,
   onClose,
   onImported,
 }) => {
@@ -93,19 +96,22 @@ export const ImportExportModal: React.FC<Props> = ({
 
   const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'dataset';
 
-  const handleExport = (fmt: 'csv' | 'xlsx' | 'json') => {
+  const handleExport = (fmt: 'csv' | 'xlsx' | 'sav' | 'json') => {
     if (fmt === 'csv') {
       const csv = exportDatasetToCsv(variables, rows);
       triggerBlobDownload(csv, `${safeSlug}.csv`, 'text/csv;charset=utf-8;');
     } else if (fmt === 'xlsx') {
-      const bytes = exportDatasetToXlsxBytes(variables, rows);
+      const bytes = exportDatasetToRichXlsxBytes(variables, rows, analyses);
       triggerBlobDownload(
         bytes,
         `${safeSlug}.xlsx`,
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
       );
+    } else if (fmt === 'sav') {
+      const bytes = exportDatasetToSpssSavBytes(variables, rows, projectName);
+      triggerBlobDownload(bytes, `${safeSlug}.sav`, 'application/x-spss-sav');
     } else {
-      const json = JSON.stringify({ variables, rows }, null, 2);
+      const json = JSON.stringify({ variables, rows, analyses: analyses ?? [] }, null, 2);
       triggerBlobDownload(json, `${safeSlug}.json`, 'application/json');
     }
     onClose();
@@ -215,9 +221,30 @@ export const ImportExportModal: React.FC<Props> = ({
               <div className="flex items-center gap-3">
                 <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                 <div>
-                  <div className="text-xs font-semibold">Microsoft Excel (.xlsx)</div>
+                  <div className="text-xs font-semibold">Microsoft Excel Multi-Sheet (.xlsx)</div>
                   <div className="text-[11px] text-slate-500">
-                    {lang === 'id' ? 'Workbook Excel standar dengan header' : 'Standard Excel workbook'}
+                    {lang === 'id'
+                      ? 'Sheet Dataset + Kamus Variabel + Output Statistik'
+                      : 'Dataset + Variable Dictionary + Statistical Output'}
+                  </div>
+                </div>
+              </div>
+              <Download className="w-4 h-4 text-slate-400" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleExport('sav')}
+              className="w-full p-3.5 rounded-lg border border-stone-200 dark:border-slate-700 hover:border-[#0F766E] flex items-center justify-between text-left"
+            >
+              <div className="flex items-center gap-3">
+                <Database className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+                <div>
+                  <div className="text-xs font-semibold">IBM SPSS System File (.sav)</div>
+                  <div className="text-[11px] text-slate-500">
+                    {lang === 'id'
+                      ? 'Kompatibel langsung dengan SPSS, PSPP, JASP, Jamovi & R'
+                      : 'Native binary .sav with variable & value labels'}
                   </div>
                 </div>
               </div>
