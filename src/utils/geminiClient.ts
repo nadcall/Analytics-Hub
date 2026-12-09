@@ -492,8 +492,37 @@ export async function transcribeMediaFile(
   sourceType: 'audio' | 'video';
   mimeType: string;
 }> {
-  const provider = getStoredAiProvider();
-  const trimmedKey = (opts?.userApiKey ?? getStoredAiKey(provider)).trim();
+  const activeProvider = getStoredAiProvider();
+  const activeKey = (opts?.userApiKey ?? getStoredAiKey(activeProvider)).trim();
+
+  // Audio/Video transcription supports Gemini and OpenAI Whisper.
+  // If user selected Claude (text-only) or left active key blank, reuse any stored Gemini/OpenAI key.
+  let provider: AiProvider = activeProvider === 'openai' ? 'openai' : 'gemini';
+  let trimmedKey = '';
+  if (activeProvider === 'openai' || activeProvider === 'gemini') {
+    if (activeKey) {
+      provider = activeProvider;
+      trimmedKey = activeKey;
+    } else {
+      const other: AiProvider = activeProvider === 'gemini' ? 'openai' : 'gemini';
+      const otherKey = getStoredAiKey(other).trim();
+      if (otherKey) {
+        provider = other;
+        trimmedKey = otherKey;
+      }
+    }
+  } else {
+    const gemKey = getStoredAiKey('gemini').trim();
+    const oaiKey = getStoredAiKey('openai').trim();
+    if (gemKey) {
+      provider = 'gemini';
+      trimmedKey = gemKey;
+    } else if (oaiKey) {
+      provider = 'openai';
+      trimmedKey = oaiKey;
+    }
+  }
+
   const mimeType = inferBrowserMediaMime(file);
   if (!mimeType) {
     throw new Error(

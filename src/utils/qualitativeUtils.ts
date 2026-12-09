@@ -3030,6 +3030,10 @@ export function inferLocalCaseClassifications(
         caseClassification = 'Dokumen Pendukung / Arsip';
       } else if (doc.sourceType === 'audio' || doc.sourceType === 'video') {
         caseClassification = 'Rekaman Wawancara Media';
+      } else if (doc.sourceType === 'evernote') {
+        caseClassification = 'Catatan Evernote';
+      } else if (doc.sourceType === 'mendeley' || doc.sourceType === 'zotero') {
+        caseClassification = 'Literatur / Referensi Ilmiah';
       } else {
         caseClassification = 'Responden Wawancara';
       }

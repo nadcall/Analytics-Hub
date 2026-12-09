@@ -97,6 +97,11 @@ import {
   type AiProvider,
 } from '../../utils/geminiQualitativeSpec';
 import { AiProviderIcon, AiProviderSelector } from '../Common/AiProviderSelector';
+import { ReferenceAppIcon } from '../Common/ReferenceAppIcons';
+import {
+  importReferenceOrNoteFile,
+  type ReferenceImportSource,
+} from '../../utils/referenceImporters';
 import { PdfVisualViewer } from './PdfVisualViewer';
 import { WordCloudPanel } from './WordCloudPanel';
 
@@ -423,6 +428,9 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const codebookInputRef = useRef<HTMLInputElement | null>(null);
+  const evernoteInputRef = useRef<HTMLInputElement | null>(null);
+  const mendeleyInputRef = useRef<HTMLInputElement | null>(null);
+  const zoteroInputRef = useRef<HTMLInputElement | null>(null);
   const [mediaImportingName, setMediaImportingName] = useState<string | null>(null);
 
   const activeDoc = useMemo(
@@ -731,7 +739,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
         const isVideo = file.type.startsWith('video/') || VIDEO_EXTS.has(ext);
 
         try {
-          if (isSubtitle) {
+          const isRefExport = ['enex', 'ris', 'bib', 'bibtex', 'rdf'].includes(ext);
+
+          if (isRefExport) {
+            const refRes = await importReferenceOrNoteFile(file);
+            importedDocs.push(...refRes.documents);
+          } else if (isSubtitle) {
             const raw = await file.text();
             const transcript = parseSubtitleTranscriptText(raw);
             if (!transcript.trim()) {
@@ -815,6 +828,50 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             ? `${importedDocs.length} sumber berhasil diimpor (${mediaCount} media audio/video ditranskrip verbatim).`
             : `${importedDocs.length} dokumen berhasil diimpor.`
           : `${importedDocs.length} document(s) imported.`
+      );
+    }
+    if (failedMessages.length > 0) {
+      setImportError(failedMessages.join(' | '));
+    }
+  };
+
+  // Evernote (.enex), Mendeley (.ris/.bib/.json/.xml), & Zotero (.ris/.bib/.json/.rdf/.csv) Importer
+  const handleReferenceAppUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    sourceApp: ReferenceImportSource
+  ) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setImportError(null);
+    setStatusMessage(null);
+
+    const importedDocs: QualDocument[] = [];
+    const failedMessages: string[] = [];
+
+    for (const file of files) {
+      try {
+        const res = await importReferenceOrNoteFile(file, sourceApp);
+        importedDocs.push(...res.documents);
+      } catch (err) {
+        failedMessages.push(`${file.name}: ${(err as Error).message}`);
+      }
+    }
+
+    if (importedDocs.length > 0) {
+      onUpdateQualitative({
+        ...qualitative,
+        documents: [...qualitative.documents, ...importedDocs],
+      });
+      setActiveDocId(importedDocs[0].id);
+      setActiveTab('reader');
+      const appTitle =
+        sourceApp === 'evernote' ? 'Evernote' : sourceApp === 'mendeley' ? 'Mendeley' : 'Zotero';
+      setStatusMessage(
+        lang === 'id'
+          ? `${importedDocs.length} catatan/referensi dari ${appTitle} berhasil diimpor ke korpus kualitatif.`
+          : `Imported ${importedDocs.length} item(s) from ${appTitle}.`
       );
     }
     if (failedMessages.length > 0) {
@@ -2725,12 +2782,12 @@ export const QualitativeWorkspace: React.FC<Props> = ({
 
         {/* Clean 3-Control Right Action Group */}
         <div className="flex items-center gap-1.5">
-          {/* Hidden multi-file, audio/video media, & codebook inputs */}
+          {/* Hidden multi-file, audio/video media, reference/note app, & codebook inputs */}
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".txt,.md,.docx,.pdf,.srt,.vtt"
+            accept=".txt,.md,.docx,.pdf,.srt,.vtt,.enex,.ris,.bib,.bibtex,.rdf"
             className="hidden"
             onChange={handleFileUpload}
           />
@@ -2748,6 +2805,30 @@ export const QualitativeWorkspace: React.FC<Props> = ({
             accept=".xlsx,.xls,.csv,.tsv,.json"
             className="hidden"
             onChange={handleCodebookUpload}
+          />
+          <input
+            ref={evernoteInputRef}
+            type="file"
+            multiple
+            accept=".enex,.xml"
+            className="hidden"
+            onChange={(e) => handleReferenceAppUpload(e, 'evernote')}
+          />
+          <input
+            ref={mendeleyInputRef}
+            type="file"
+            multiple
+            accept=".ris,.bib,.bibtex,.json,.xml,.csv"
+            className="hidden"
+            onChange={(e) => handleReferenceAppUpload(e, 'mendeley')}
+          />
+          <input
+            ref={zoteroInputRef}
+            type="file"
+            multiple
+            accept=".ris,.bib,.bibtex,.json,.rdf,.xml,.csv"
+            className="hidden"
+            onChange={(e) => handleReferenceAppUpload(e, 'zotero')}
           />
 
           {/* + Tambah Menu */}
@@ -2821,6 +2902,56 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   >
                     <Tag className="w-3.5 h-3.5 text-amber-600" />
                     <span>{lang === 'id' ? 'Impor Codebook (XLSX/CSV)' : 'Import Codebook'}</span>
+                  </button>
+
+                  <div className="my-1 border-t border-stone-200 dark:border-slate-800" />
+                  <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    {lang === 'id' ? 'Impor Catatan & Referensi' : 'Notes & Reference Managers'}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="import-evernote-btn"
+                    onClick={() => {
+                      setOpenAddMenu(false);
+                      evernoteInputRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30"
+                  >
+                    <ReferenceAppIcon app="evernote" className="w-4 h-4 shrink-0" />
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">Evernote</div>
+                      <div className="text-[10px] text-slate-500">Ekspor catatan (.enex)</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="import-mendeley-btn"
+                    onClick={() => {
+                      setOpenAddMenu(false);
+                      mendeleyInputRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-rose-50/70 dark:hover:bg-rose-950/30"
+                  >
+                    <ReferenceAppIcon app="mendeley" className="w-4 h-4 shrink-0" />
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">Mendeley</div>
+                      <div className="text-[10px] text-slate-500">RIS · BibTeX · CSL-JSON · XML</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="import-zotero-btn"
+                    onClick={() => {
+                      setOpenAddMenu(false);
+                      zoteroInputRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-red-50/70 dark:hover:bg-red-950/30"
+                  >
+                    <ReferenceAppIcon app="zotero" className="w-4 h-4 shrink-0" />
+                    <div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">Zotero</div>
+                      <div className="text-[10px] text-slate-500">RIS · BibTeX · RDF · JSON · CSV</div>
+                    </div>
                   </button>
                 </div>
               </>
@@ -3183,6 +3314,10 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                             <Mic className="w-3.5 h-3.5 shrink-0 text-teal-600" />
                           ) : doc.sourceType === 'video' ? (
                             <Video className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                          ) : doc.sourceType === 'evernote' ||
+                            doc.sourceType === 'mendeley' ||
+                            doc.sourceType === 'zotero' ? (
+                            <ReferenceAppIcon app={doc.sourceType} className="w-3.5 h-3.5 shrink-0" />
                           ) : (
                             <FileText className="w-3.5 h-3.5 shrink-0" />
                           )}
@@ -3200,6 +3335,21 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           {doc.sourceType === 'video' && (
                             <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/40 text-indigo-800 dark:text-indigo-300 shrink-0">
                               VIDEO
+                            </span>
+                          )}
+                          {doc.sourceType === 'evernote' && (
+                            <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 shrink-0">
+                              EVERNOTE
+                            </span>
+                          )}
+                          {doc.sourceType === 'mendeley' && (
+                            <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-800 dark:text-rose-300 shrink-0">
+                              MENDELEY
+                            </span>
+                          )}
+                          {doc.sourceType === 'zotero' && (
+                            <span className="text-[9px] font-mono uppercase px-1 py-0.5 rounded bg-red-100 dark:bg-red-900/40 text-red-800 dark:text-red-300 shrink-0">
+                              ZOTERO
                             </span>
                           )}
                         </div>
@@ -3473,7 +3623,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-teal-300 dark:border-teal-800 text-teal-800 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 whitespace-nowrap"
                         >
                           <Video className="w-3.5 h-3.5" />
-                          <span>{lang === 'id' ? 'Impor Audio / Video' : 'Import Audio / Video'}</span>
+                          <span>{lang === 'id' ? 'Impor Audio / Video (AI)' : 'Import Audio / Video (AI)'}</span>
                         </button>
                         <button
                           type="button"
@@ -3487,6 +3637,36 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                           <span>{lang === 'id' ? 'Susun Codebook dengan AI' : 'AI Codebook'}</span>
                         </button>
                       </div>
+
+                      <div className="pt-2 border-t border-stone-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                          {lang === 'id' ? 'Impor langsung dari:' : 'Import directly from:'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => evernoteInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-emerald-400 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20 whitespace-nowrap"
+                        >
+                          <ReferenceAppIcon app="evernote" className="w-4 h-4 shrink-0" />
+                          <span>Evernote (.enex)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => mendeleyInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-rose-400 hover:bg-rose-50/50 dark:hover:bg-rose-950/20 whitespace-nowrap"
+                        >
+                          <ReferenceAppIcon app="mendeley" className="w-4 h-4 shrink-0" />
+                          <span>Mendeley (.ris/.bib/.json)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => zoteroInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-red-400 hover:bg-red-50/50 dark:hover:bg-red-950/20 whitespace-nowrap"
+                        >
+                          <ReferenceAppIcon app="zotero" className="w-4 h-4 shrink-0" />
+                          <span>Zotero (.ris/.bib/.rdf/.csv)</span>
+                        </button>
+                      </div>
                     </div>
                   </motion.div>
                 </div>
@@ -3496,6 +3676,11 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {(activeDoc.sourceType === 'evernote' ||
+                          activeDoc.sourceType === 'mendeley' ||
+                          activeDoc.sourceType === 'zotero') && (
+                          <ReferenceAppIcon app={activeDoc.sourceType} className="w-4 h-4 shrink-0" />
+                        )}
                         <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                           {activeDoc.title}
                         </h2>
@@ -7941,6 +8126,21 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={aiLoading || Boolean(mediaImportingName)}
+                  onClick={() => mediaInputRef.current?.click()}
+                  data-testid="ai-transcribe-media-drawer-btn"
+                  className="w-full py-2 px-3 rounded-lg font-semibold border border-teal-300 dark:border-teal-800 bg-teal-50/50 dark:bg-teal-950/25 text-[#0F766E] dark:text-teal-300 hover:bg-teal-100/60 disabled:opacity-40 text-left flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <div>Transkrip Audio / Video dengan AI</div>
+                    <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                      MP3, WAV, M4A, MP4, MOV → Teks berlabel [MM:SS] ({aiProvider === 'openai' ? 'OpenAI Whisper' : 'Gemini AI'})
+                    </div>
+                  </div>
+                  <Mic className="w-3.5 h-3.5 shrink-0" />
+                </button>
+                <button
+                  type="button"
                   disabled={aiLoading || qualitative.quotations.length === 0}
                   onClick={() => callGeminiQualitative('synthesize_themes')}
                   className="w-full py-2 px-3 rounded-lg font-medium border border-stone-300 dark:border-slate-700 hover:bg-stone-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left flex items-center justify-between"
@@ -7949,6 +8149,15 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                   <Link2 className="w-3.5 h-3.5" />
                 </button>
               </div>
+
+              {mediaImportingName && (
+                <div className="p-3 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 flex items-center gap-2 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">
+                    Mentranskrip media AI: {mediaImportingName}...
+                  </span>
+                </div>
+              )}
 
               {aiLoading && (
                 <div

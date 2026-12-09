@@ -32,7 +32,16 @@ export type ProjectType = 'quantitative' | 'qualitative' | 'mixed';
 export interface QualDocument {
   id: string;
   title: string;
-  sourceType: 'interview' | 'txt' | 'docx' | 'pdf' | 'audio' | 'video';
+  sourceType:
+    | 'interview'
+    | 'txt'
+    | 'docx'
+    | 'pdf'
+    | 'audio'
+    | 'video'
+    | 'evernote'
+    | 'mendeley'
+    | 'zotero';
   content: string;
   pdfBase64?: string;
   mediaMimeType?: string;
