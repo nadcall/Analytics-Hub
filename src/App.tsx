@@ -89,6 +89,7 @@ export default function App() {
 
   // .nad File Handle & encryption state
   const [activeFileHandle, setActiveFileHandle] = useState<FileSystemFileHandle | null>(null);
+  const [activeDesktopPath, setActiveDesktopPath] = useState<string | null>(null);
   const [activeFileName, setActiveFileName] = useState<string | undefined>(undefined);
   const [activePassword, setActivePassword] = useState<string>('');
   const [isDirtyNad, setIsDirtyNad] = useState(false);
@@ -102,6 +103,7 @@ export default function App() {
     bytes: Uint8Array;
     fileName: string;
     handle?: FileSystemFileHandle;
+    filePath?: string;
     projectName: string;
     error?: string;
   } | null>(null);
@@ -208,7 +210,20 @@ export default function App() {
   }, [refreshRecentProjects]);
 
   const openParsedProject = useCallback(
-    async (project: NadProject, handle?: FileSystemFileHandle, fileName?: string, password = '') => {
+    async (
+      project: NadProject,
+      handle?: FileSystemFileHandle,
+      fileName?: string,
+      password = '',
+      desktopPath?: string
+    ) => {
+      const existingSession = await getActiveSession();
+      if (!existingSession) {
+        const guest = await signInLocalGuest();
+        setUser(guest);
+      } else {
+        setUser((prev) => prev ?? existingSession);
+      }
       await saveProjectToIndexedDB(project);
       if (handle) {
         await saveFileHandleForProject(project.manifest.projectId, handle);
@@ -219,6 +234,7 @@ export default function App() {
       setFuture([]);
       setActiveModule(project.manifest.projectType === 'qualitative' ? 'qualitative' : 'data');
       setActiveFileHandle(handle ?? null);
+      setActiveDesktopPath(desktopPath ?? null);
       setActiveFileName(fileName ?? handle?.name);
       setActivePassword(password);
       setIsDirtyNad(false);
@@ -228,6 +244,46 @@ export default function App() {
     },
     [refreshRecentProjects]
   );
+
+  // Desktop Electron .nad file association & double-click handler
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) return;
+
+    const handleDesktopNad = async (payload: {
+      filePath: string;
+      fileName: string;
+      bytes: Uint8Array;
+    }) => {
+      try {
+        const bytes = new Uint8Array(payload.bytes);
+        const res = await unpackNadFile(bytes);
+        if (res.status === 'needs_password') {
+          setPendingDecrypt({
+            bytes,
+            fileName: payload.fileName,
+            filePath: payload.filePath,
+            projectName: res.manifest.name,
+          });
+        } else {
+          await openParsedProject(res.project, undefined, payload.fileName, '', payload.filePath);
+          showToast(
+            lang === 'id' ? `Berhasil membuka ${payload.fileName}` : `Opened ${payload.fileName}`
+          );
+        }
+      } catch (err) {
+        showToast((err as Error).message);
+      }
+    };
+
+    api.consumePendingNadFile().then((pending) => {
+      if (pending) void handleDesktopNad(pending);
+    });
+
+    return api.onOpenNadFile((payload) => {
+      void handleDesktopNad(payload);
+    });
+  }, [lang, openParsedProject, showToast]);
 
   // Register PWA File Handler launchQueue for double-clicking .nad files
   useEffect(() => {
@@ -280,14 +336,19 @@ export default function App() {
     };
   }, [activeProject, refreshRecentProjects]);
 
-  // Auto-sync to linked .nad file handle every 2 minutes
+  // Auto-sync to linked .nad file handle or desktop path every 2 minutes
   useEffect(() => {
-    if (!activeProject || !activeFileHandle) return;
+    if (!activeProject || (!activeFileHandle && !activeDesktopPath)) return;
     const interval = setInterval(async () => {
       if (!isDirtyNad) return;
       try {
         const bytes = await packNadFile(activeProject, activePassword || undefined);
-        const ok = await writeBytesToFileHandle(activeFileHandle, bytes);
+        let ok = false;
+        if (activeDesktopPath && window.electronAPI) {
+          ok = await window.electronAPI.writeFilePath(activeDesktopPath, bytes);
+        } else if (activeFileHandle) {
+          ok = await writeBytesToFileHandle(activeFileHandle, bytes);
+        }
         if (ok) {
           setIsDirtyNad(false);
           showToast(
@@ -301,7 +362,7 @@ export default function App() {
       }
     }, 120_000);
     return () => clearInterval(interval);
-  }, [activeProject, activeFileHandle, activeFileName, activePassword, isDirtyNad, lang, showToast]);
+  }, [activeProject, activeFileHandle, activeDesktopPath, activeFileName, activePassword, isDirtyNad, lang, showToast]);
 
   const handleUpdateDataset = useCallback(
     (nextVars: VariableMeta[], nextRows: DataRow[]) => {
@@ -459,10 +520,11 @@ export default function App() {
           bytes: picked.bytes,
           fileName: picked.fileName,
           handle: picked.handle,
+          filePath: picked.filePath,
           projectName: res.manifest.name,
         });
       } else {
-        await openParsedProject(res.project, picked.handle, picked.fileName);
+        await openParsedProject(res.project, picked.handle, picked.fileName, '', picked.filePath);
         showToast(
           lang === 'id' ? `Berhasil membuka ${picked.fileName}` : `Opened ${picked.fileName}`
         );
@@ -477,9 +539,9 @@ export default function App() {
     try {
       const res = await unpackNadFile(pendingDecrypt.bytes, password);
       if (res.status === 'ok') {
-        const { handle, fileName } = pendingDecrypt;
+        const { handle, fileName, filePath } = pendingDecrypt;
         setPendingDecrypt(null);
-        await openParsedProject(res.project, handle, fileName, password);
+        await openParsedProject(res.project, handle, fileName, password, filePath);
         showToast(lang === 'id' ? `Proyek "${fileName}" dibuka.` : `Unlocked "${fileName}".`);
       }
     } catch (err) {
@@ -496,8 +558,13 @@ export default function App() {
       if (res.saved) {
         if (res.handle) {
           setActiveFileHandle(res.handle);
+          setActiveDesktopPath(null);
           setActiveFileName(res.handle.name);
           await saveFileHandleForProject(activeProject.manifest.projectId, res.handle);
+        } else if (res.filePath) {
+          setActiveDesktopPath(res.filePath);
+          setActiveFileHandle(null);
+          setActiveFileName(res.fileName ?? `${safeName}.nad`);
         }
         setIsDirtyNad(false);
         showToast(
@@ -506,8 +573,8 @@ export default function App() {
               ? `File ${safeName}.nad diunduh ke komputer Anda.`
               : `Downloaded ${safeName}.nad.`
             : lang === 'id'
-              ? `Tersimpan ke ${res.handle?.name ?? safeName}.nad.`
-              : `Saved to ${res.handle?.name ?? safeName}.nad.`
+              ? `Tersimpan ke ${res.fileName ?? res.handle?.name ?? safeName}.nad.`
+              : `Saved to ${res.fileName ?? res.handle?.name ?? safeName}.nad.`
         );
       }
     } catch (err) {
@@ -517,13 +584,18 @@ export default function App() {
 
   const handleSaveNad = async () => {
     if (!activeProject) return;
-    if (!activeFileHandle) {
+    if (!activeFileHandle && !activeDesktopPath) {
       await handleSaveNadAs();
       return;
     }
     try {
       const bytes = await packNadFile(activeProject, activePassword || undefined);
-      const ok = await writeBytesToFileHandle(activeFileHandle, bytes);
+      let ok = false;
+      if (activeDesktopPath && window.electronAPI) {
+        ok = await window.electronAPI.writeFilePath(activeDesktopPath, bytes);
+      } else if (activeFileHandle) {
+        ok = await writeBytesToFileHandle(activeFileHandle, bytes);
+      }
       if (ok) {
         setIsDirtyNad(false);
         showToast(
@@ -666,7 +738,7 @@ export default function App() {
                 projectName={activeProject.manifest.name}
                 activeModule={activeModule}
                 isEncrypted={Boolean(activePassword) || activeProject.manifest.encrypted}
-                hasFileHandle={Boolean(activeFileHandle)}
+                hasFileHandle={Boolean(activeFileHandle || activeDesktopPath)}
                 fileName={activeFileName}
                 isDirtyNad={isDirtyNad}
                 lastLocalSavedAt={lastLocalSavedAt}
@@ -770,7 +842,7 @@ export default function App() {
       <LocalPrivacyModal
         lang={lang}
         isOpen={showPrivacyModal}
-        hasFileHandle={Boolean(activeFileHandle)}
+        hasFileHandle={Boolean(activeFileHandle || activeDesktopPath)}
         fileName={activeFileName}
         isEncrypted={Boolean(activePassword) || Boolean(activeProject?.manifest.encrypted)}
         onClose={() => setShowPrivacyModal(false)}

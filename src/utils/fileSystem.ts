@@ -43,7 +43,21 @@ export async function openFileWithPickerOrFallback(acceptExtensions: string[]): 
   bytes: Uint8Array;
   fileName: string;
   handle?: FileSystemFileHandle;
+  filePath?: string;
 } | null> {
+  if (window.electronAPI?.openFileDialog) {
+    const picked = await window.electronAPI.openFileDialog(
+      acceptExtensions,
+      acceptExtensions.includes('.nad') ? 'AnalyticsHub Project (.nad)' : 'Backup Archive (.zip)'
+    );
+    if (!picked) return null;
+    return {
+      bytes: new Uint8Array(picked.bytes),
+      fileName: picked.fileName,
+      filePath: picked.filePath,
+    };
+  }
+
   const w = window as WindowWithFSA;
   if (typeof w.showOpenFilePicker === 'function') {
     try {
@@ -101,8 +115,28 @@ export async function writeBytesToFileHandle(
 export async function saveNadWithPickerOrFallback(
   bytes: Uint8Array,
   suggestedName: string
-): Promise<{ saved: boolean; handle?: FileSystemFileHandle; usedFallback: boolean }> {
+): Promise<{
+  saved: boolean;
+  handle?: FileSystemFileHandle;
+  filePath?: string;
+  fileName?: string;
+  usedFallback: boolean;
+}> {
   const safeName = suggestedName.endsWith('.nad') ? suggestedName : `${suggestedName}.nad`;
+
+  if (window.electronAPI?.saveNadDialog) {
+    const res = await window.electronAPI.saveNadDialog(bytes, safeName);
+    if (!res.saved || res.canceled) {
+      return { saved: false, usedFallback: false };
+    }
+    return {
+      saved: true,
+      filePath: res.filePath,
+      fileName: res.fileName,
+      usedFallback: false,
+    };
+  }
+
   const w = window as WindowWithFSA;
 
   if (typeof w.showSaveFilePicker === 'function') {

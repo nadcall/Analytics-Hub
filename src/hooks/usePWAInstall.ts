@@ -12,6 +12,7 @@ export function usePWAInstall() {
 
   useEffect(() => {
     const isStandalone =
+      Boolean(window.electronAPI?.isDesktop) ||
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsInstalled(isStandalone);
