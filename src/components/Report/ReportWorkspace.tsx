@@ -59,12 +59,16 @@ import { triggerBlobDownload } from '../../utils/fileSystem';
 import {
   AI_CONFIG_EVENT,
   AI_PROVIDER_META,
+  AI_RETRY_EVENT,
+  abortActiveAiRetries,
   fetchLiveScholarlyLiterature,
   getStoredAiKey,
   getStoredAiProvider,
   invokeQualitativeGemini,
+  isAiAbortError,
   setStoredAiKey,
   setStoredAiProvider,
+  type AiRetryStatus,
 } from '../../utils/geminiClient';
 import {
   buildLocalLiteratureMarkdownSection,
@@ -683,6 +687,7 @@ export const ReportWorkspace: React.FC<Props> = ({
   const [userGeminiKey, setUserGeminiKey] = useState<string>(() =>
     getStoredAiKey(getStoredAiProvider())
   );
+  const [aiRetryStatus, setAiRetryStatus] = useState<AiRetryStatus | null>(null);
 
   useEffect(() => {
     const syncConfig = () => {
@@ -690,8 +695,16 @@ export const ReportWorkspace: React.FC<Props> = ({
       setAiProvider(nextProvider);
       setUserGeminiKey(getStoredAiKey(nextProvider));
     };
+    const onRetry = (ev: Event) => {
+      const detail = (ev as CustomEvent<AiRetryStatus>).detail;
+      setAiRetryStatus(detail?.active ? detail : null);
+    };
     window.addEventListener(AI_CONFIG_EVENT, syncConfig);
-    return () => window.removeEventListener(AI_CONFIG_EVENT, syncConfig);
+    window.addEventListener(AI_RETRY_EVENT, onRetry);
+    return () => {
+      window.removeEventListener(AI_CONFIG_EVENT, syncConfig);
+      window.removeEventListener(AI_RETRY_EVENT, onRetry);
+    };
   }, []);
 
   const handleChangeAiProvider = (nextProvider: AiProvider) => {
@@ -981,9 +994,11 @@ export const ReportWorkspace: React.FC<Props> = ({
               degreeLevel,
               documentsForClassification: buildDocumentsForCaseClassification(workingQual.documents),
             },
-            userGeminiKey
+            userGeminiKey,
+            { maxAutoRetries: 3 }
           )) as AiCaseClassificationResult;
-        } catch {
+        } catch (err) {
+          if (isAiAbortError(err)) throw err;
           // Graceful local heuristic fallback if Case Classification call hiccups or rate-limits
           caseResult = null;
         }
@@ -1174,7 +1189,8 @@ export const ReportWorkspace: React.FC<Props> = ({
               })),
               quotationsSummary: quoteSamples,
             },
-            userGeminiKey
+            userGeminiKey,
+            { maxAutoRetries: 3 }
           )) as {
             relations?: {
               sourceCodeName: string;
@@ -1206,7 +1222,8 @@ export const ReportWorkspace: React.FC<Props> = ({
             }
           }
           workingQual.relations = addedRels;
-        } catch {
+        } catch (err) {
+          if (isAiAbortError(err)) throw err;
           // Graceful fallback to local logic inference if AI network call hiccups
         }
 
@@ -1983,10 +2000,26 @@ export const ReportWorkspace: React.FC<Props> = ({
               <span className="w-2 h-2 rounded-full bg-[#0F766E] dark:bg-teal-400 animate-ping" />
               <span>{aiProgressStage ?? (lang === 'id' ? `${AI_PROVIDER_META[aiProvider].shortName} sedang bekerja...` : `${AI_PROVIDER_META[aiProvider].shortName} running...`)}</span>
             </div>
-            <span className="font-mono font-bold text-[#0F766E] dark:text-teal-300 tabular-nums">
-              {aiProgressPct}%
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono font-bold text-[#0F766E] dark:text-teal-300 tabular-nums">
+                {aiProgressPct}%
+              </span>
+              <button
+                type="button"
+                onClick={() => abortActiveAiRetries()}
+                className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300 text-[11px] font-semibold hover:bg-red-200"
+              >
+                {lang === 'id' ? 'Hentikan' : 'Stop'}
+              </button>
+            </div>
           </div>
+          {aiRetryStatus?.active && (
+            <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              {lang === 'id'
+                ? `Server ${AI_PROVIDER_META[aiRetryStatus.provider].shortName} sibuk — auto-reload percobaan ke-${aiRetryStatus.attempt} dalam ${(aiRetryStatus.waitMs / 1000).toFixed(1)} dtk...`
+                : `${AI_PROVIDER_META[aiRetryStatus.provider].shortName} server busy — auto-retrying attempt #${aiRetryStatus.attempt} in ${(aiRetryStatus.waitMs / 1000).toFixed(1)}s...`}
+            </div>
+          )}
           <div className="h-2 w-full rounded-full bg-teal-100 dark:bg-slate-800 overflow-hidden">
             <div
               className="h-full rounded-full bg-gradient-to-r from-[#0F766E] to-[#F59E0B] transition-all duration-300"

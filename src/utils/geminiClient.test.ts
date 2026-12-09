@@ -12,7 +12,11 @@ import {
   safeParseAiJson,
   splitTranscriptIntoChunks,
 } from './geminiQualitativeSpec';
-import { invokeQualitativeGemini } from './geminiClient';
+import {
+  getProgressiveAutoRetryDelayMs,
+  invokeQualitativeGemini,
+  isClientAutoRetryableError,
+} from './geminiClient';
 
 test('buildQualitativeGeminiRequest builds multi-keyword codebook prompt and validates missing inputs', () => {
   const errRes = buildQualitativeGeminiRequest({
@@ -361,5 +365,71 @@ test('backoff delay, grounding 503 bypass, and transient busy detection handle 5
   assert.equal(isTransientAiBusyError(authErr), false);
   assert.equal(isRetryableGeminiModelError(authErr), false);
 });
+
+test('invokeQualitativeGemini auto-reloads on consecutive 503 errors until response succeeds and skips retry on 400 key errors', async () => {
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+
+  globalThis.fetch = (async () => {
+    calls += 1;
+    if (calls < 3) {
+      return new Response(
+        JSON.stringify({ error: 'Server model Google Gemini sedang sibuk (503).' }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ groups: [{ groupName: 'Pulih Otomatis' }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const retryAttempts: number[] = [];
+    const res = (await invokeQualitativeGemini(
+      { action: 'generate_codebook', studyTitle: 'Uji Auto Reload', keywords: ['uji'] },
+      'AIza-test-key',
+      {
+        maxAutoRetries: 4,
+        onRetry: (st) => {
+          if (st.active) retryAttempts.push(st.attempt);
+        },
+      }
+    )) as { groups: { groupName: string }[] };
+    assert.equal(calls, 3);
+    assert.deepEqual(retryAttempts, [1, 2]);
+    assert.equal(res.groups[0].groupName, 'Pulih Otomatis');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Non-retryable 400 key error must fail fast in 1 attempt
+  let keyCalls = 0;
+  globalThis.fetch = (async () => {
+    keyCalls += 1;
+    return new Response(JSON.stringify({ error: 'API Key Gemini pribadi Anda tidak valid.' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(() =>
+      invokeQualitativeGemini(
+        { action: 'generate_codebook', studyTitle: 'Uji Bad Key', keywords: ['uji'] },
+        'bad-key',
+        { maxAutoRetries: 5 }
+      )
+    );
+    assert.equal(keyCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  assert.ok(getProgressiveAutoRetryDelayMs(1, 0) >= 1400);
+  assert.equal(isClientAutoRetryableError(new Error('503 UNAVAILABLE'), 503), true);
+  assert.equal(isClientAutoRetryableError(new Error('You exceeded your current quota'), 429), false);
+});
+
 
 

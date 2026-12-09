@@ -85,12 +85,15 @@ import { triggerBlobDownload } from '../../utils/fileSystem';
 import {
   AI_CONFIG_EVENT,
   AI_PROVIDER_META,
+  AI_RETRY_EVENT,
+  abortActiveAiRetries,
   getStoredAiKey,
   getStoredAiProvider,
   invokeQualitativeGemini,
   setStoredAiKey,
   setStoredAiProvider,
   transcribeMediaFile,
+  type AiRetryStatus,
 } from '../../utils/geminiClient';
 import {
   splitTranscriptIntoChunks,
@@ -383,9 +386,19 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiBatchProgress, setAiBatchProgress] = useState<string | null>(null);
   const [aiProgressPct, setAiProgressPct] = useState<number>(0);
+  const [aiRetryStatus, setAiRetryStatus] = useState<AiRetryStatus | null>(null);
   const [aiDocFilter, setAiDocFilter] = useState<string>('all');
   const [quoteDocFilter, setQuoteDocFilter] = useState<string>('all');
   const [aiError, setAiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onRetry = (ev: Event) => {
+      const detail = (ev as CustomEvent<AiRetryStatus>).detail;
+      setAiRetryStatus(detail?.active ? detail : null);
+    };
+    window.addEventListener(AI_RETRY_EVENT, onRetry);
+    return () => window.removeEventListener(AI_RETRY_EVENT, onRetry);
+  }, []);
   const [aiSuggestions, setAiSuggestions] = useState<GeminiSuggestion[]>([]);
   const [aiSynthesisText, setAiSynthesisText] = useState<string>('');
 
@@ -8152,11 +8165,29 @@ export const QualitativeWorkspace: React.FC<Props> = ({
               </div>
 
               {mediaImportingName && (
-                <div className="p-3 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 flex items-center gap-2 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span className="truncate">
-                    Mentranskrip media AI: {mediaImportingName}...
-                  </span>
+                <div className="p-3 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-1.5 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span className="truncate">
+                        Mentranskrip media AI: {mediaImportingName}...
+                      </span>
+                    </div>
+                    {aiRetryStatus?.active && (
+                      <button
+                        type="button"
+                        onClick={() => abortActiveAiRetries()}
+                        className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300 text-[10px] font-semibold hover:bg-red-200 shrink-0"
+                      >
+                        Hentikan
+                      </button>
+                    )}
+                  </div>
+                  {aiRetryStatus?.active && (
+                    <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                      Server sibuk — auto-reload percobaan ke-{aiRetryStatus.attempt} (jeda {(aiRetryStatus.waitMs / 1000).toFixed(1)} dtk)...
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -8172,10 +8203,24 @@ export const QualitativeWorkspace: React.FC<Props> = ({
                         {aiBatchProgress || 'Menghubungi Gemini untuk memproses analisis...'}
                       </span>
                     </span>
-                    <span className="font-mono tabular-nums shrink-0">
-                      {aiProgressPct > 0 ? `${aiProgressPct}%` : '...'}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono tabular-nums">
+                        {aiProgressPct > 0 ? `${aiProgressPct}%` : '...'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => abortActiveAiRetries()}
+                        className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300 text-[10px] font-semibold hover:bg-red-200"
+                      >
+                        Hentikan
+                      </button>
+                    </div>
                   </div>
+                  {aiRetryStatus?.active && (
+                    <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                      Server {AI_PROVIDER_META[aiRetryStatus.provider].shortName} sibuk — auto-reload percobaan ke-{aiRetryStatus.attempt} dalam {(aiRetryStatus.waitMs / 1000).toFixed(1)} dtk...
+                    </div>
+                  )}
                   <div className="h-1.5 w-full rounded-full bg-teal-100 dark:bg-slate-800 overflow-hidden">
                     <div
                       className="h-full rounded-full bg-[#0F766E] transition-all duration-300"
@@ -8644,12 +8689,26 @@ export const QualitativeWorkspace: React.FC<Props> = ({
 
               {aiLoading && (
                 <div className="p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
-                    <span>{aiBatchProgress || 'Menyusun Codebook bersama Gemini AI...'}</span>
-                    <span className="font-mono tabular-nums">
-                      {aiProgressPct > 0 ? `${aiProgressPct}%` : '...'}
-                    </span>
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#0F766E] dark:text-teal-300">
+                    <span className="truncate">{aiBatchProgress || 'Menyusun Codebook bersama Gemini AI...'}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono tabular-nums">
+                        {aiProgressPct > 0 ? `${aiProgressPct}%` : '...'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => abortActiveAiRetries()}
+                        className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/50 text-red-700 dark:text-red-300 text-[10px] font-semibold hover:bg-red-200"
+                      >
+                        Hentikan
+                      </button>
+                    </div>
                   </div>
+                  {aiRetryStatus?.active && (
+                    <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                      Server {AI_PROVIDER_META[aiRetryStatus.provider].shortName} sibuk — auto-reload percobaan ke-{aiRetryStatus.attempt} dalam {(aiRetryStatus.waitMs / 1000).toFixed(1)} dtk...
+                    </div>
+                  )}
                   <div className="h-1.5 w-full rounded-full bg-teal-100 dark:bg-slate-800 overflow-hidden">
                     <div
                       className="h-full rounded-full bg-[#0F766E] transition-all duration-300"
