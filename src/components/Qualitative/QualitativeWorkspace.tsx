@@ -713,6 +713,7 @@ export const QualitativeWorkspace: React.FC<Props> = ({
   const handleSaveGeminiKey = (val: string) => {
     setUserGeminiKey(val);
     setStoredAiKey(aiProvider, val.trim());
+    setAiError(null);
   };
 
   // Multi-File Document & Media Import (TXT / DOCX / PDF / Audio / Video / SRT / VTT)

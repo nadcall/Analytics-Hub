@@ -7,7 +7,12 @@ import {
   buildJsonSchemaInstructionHint,
   buildQualitativeGeminiRequest,
   formatGeminiErrorMessage,
+  getAiBackoffDelayMs,
+  isRetryableGeminiModelError,
+  isSearchGroundingError,
+  isTransientAiBusyError,
   safeParseAiJson,
+  sleepMs,
   type AiProvider,
   type BuiltGeminiRequest,
   type QualitativeAiPayload,
@@ -68,49 +73,55 @@ async function runOpenAiRequest(
     : systemInstruction;
 
   let lastErr: unknown;
-  for (const model of OPENAI_MODELS) {
-    try {
-      const resp = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: fullSystem },
-            { role: 'user', content: contents },
-          ],
-          temperature: payload.action === 'write_full_report' ? 0.35 : 0.2,
-          ...(responseSchema ? { response_format: { type: 'json_object' } } : {}),
-        }),
-      });
-      const rawText = await resp.text();
-      let data: {
-        choices?: Array<{ message?: { content?: string | null } }>;
-        error?: { message?: string };
-      } = {};
-      try {
-        data = JSON.parse(rawText) as typeof data;
-      } catch {
-        // non-JSON response handled below
-      }
-      if (!resp.ok) {
-        throw new Error(data?.error?.message || `OpenAI API error (${resp.status})`);
-      }
-      const text = data.choices?.[0]?.message?.content ?? '';
-      if (resultField) {
-        return { [resultField]: text };
-      }
-      return safeParseAiJson(text, emptyJsonFallback ?? {});
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const canRetryNext =
-        err instanceof SyntaxError || /404|model|unavailable|503|rate_limit|429/i.test(msg);
-      if (!canRetryNext) throw err;
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      await sleepMs(getAiBackoffDelayMs(round));
     }
+    for (const model of OPENAI_MODELS) {
+      try {
+        const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: 'system', content: fullSystem },
+              { role: 'user', content: contents },
+            ],
+            temperature: payload.action === 'write_full_report' ? 0.35 : 0.2,
+            ...(responseSchema ? { response_format: { type: 'json_object' } } : {}),
+          }),
+        });
+        const rawText = await resp.text();
+        let data: {
+          choices?: Array<{ message?: { content?: string | null } }>;
+          error?: { message?: string };
+        } = {};
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          // non-JSON response handled below
+        }
+        if (!resp.ok) {
+          throw new Error(data?.error?.message || `OpenAI API error (${resp.status})`);
+        }
+        const text = data.choices?.[0]?.message?.content ?? '';
+        if (resultField) {
+          return { [resultField]: text };
+        }
+        return safeParseAiJson(text, emptyJsonFallback ?? {});
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const canRetryNext =
+          err instanceof SyntaxError || /404|model|unavailable|503|rate_limit|429/i.test(msg);
+        if (!canRetryNext) throw err;
+      }
+    }
+    if (!isTransientAiBusyError(lastErr)) break;
   }
   throw lastErr;
 }
@@ -125,50 +136,56 @@ async function runClaudeRequest(
     : systemInstruction;
 
   let lastErr: unknown;
-  for (const model of CLAUDE_MODELS) {
-    try {
-      const resp = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 8192,
-          system: fullSystem,
-          messages: [{ role: 'user', content: contents }],
-        }),
-      });
-      const rawText = await resp.text();
-      let data: {
-        content?: Array<{ type?: string; text?: string }>;
-        error?: { message?: string };
-      } = {};
-      try {
-        data = JSON.parse(rawText) as typeof data;
-      } catch {
-        // non-JSON response handled below
-      }
-      if (!resp.ok) {
-        throw new Error(data?.error?.message || `Claude API error (${resp.status})`);
-      }
-      const text = (data.content ?? [])
-        .filter((block) => block.type === 'text' && typeof block.text === 'string')
-        .map((block) => block.text ?? '')
-        .join('\n');
-      if (resultField) {
-        return { [resultField]: text };
-      }
-      return safeParseAiJson(text, emptyJsonFallback ?? {});
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const canRetryNext =
-        err instanceof SyntaxError || /404|model|overloaded|529|503|rate_limit|429/i.test(msg);
-      if (!canRetryNext) throw err;
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      await sleepMs(getAiBackoffDelayMs(round));
     }
+    for (const model of CLAUDE_MODELS) {
+      try {
+        const resp = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 8192,
+            system: fullSystem,
+            messages: [{ role: 'user', content: contents }],
+          }),
+        });
+        const rawText = await resp.text();
+        let data: {
+          content?: Array<{ type?: string; text?: string }>;
+          error?: { message?: string };
+        } = {};
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          // non-JSON response handled below
+        }
+        if (!resp.ok) {
+          throw new Error(data?.error?.message || `Claude API error (${resp.status})`);
+        }
+        const text = (data.content ?? [])
+          .filter((block) => block.type === 'text' && typeof block.text === 'string')
+          .map((block) => block.text ?? '')
+          .join('\n');
+        if (resultField) {
+          return { [resultField]: text };
+        }
+        return safeParseAiJson(text, emptyJsonFallback ?? {});
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const canRetryNext =
+          err instanceof SyntaxError || /404|model|overloaded|529|503|rate_limit|429/i.test(msg);
+        if (!canRetryNext) throw err;
+      }
+    }
+    if (!isTransientAiBusyError(lastErr)) break;
   }
   throw lastErr;
 }
@@ -385,32 +402,38 @@ ATURAN FORMAT WAJIB:
 
         try {
           let lastErr: unknown;
-          for (const model of candidateModels) {
-            try {
-              const response = await ai.models.generateContent({
-                model,
-                contents: {
-                  parts: [mediaPart, { text: prompt }],
-                },
-              });
-              const transcript = (response.text ?? '').trim();
-              if (!transcript) {
-                throw new Error('Model tidak menghasilkan teks transkrip dari media.');
-              }
-              res.json({
-                transcript,
-                sourceType: isVideo ? 'video' : 'audio',
-                mimeType,
-              });
-              return;
-            } catch (err) {
-              lastErr = err;
-              const rawMsg = err instanceof Error ? err.message : String(err);
-              const retryable = /404|400|503|429|quota|unsupported|model|not found|unavailable/i.test(
-                rawMsg
-              );
-              if (!retryable) throw err;
+          const retryModels = isVideo
+            ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+            : ['gemini-3.1-flash-lite', 'gemini-3.5-transcribe', 'gemini-4-hydrogen'];
+          for (let round = 0; round < 3; round++) {
+            if (round > 0) {
+              await sleepMs(getAiBackoffDelayMs(round));
             }
+            const modelsToTry = round === 0 ? candidateModels : retryModels;
+            for (const model of modelsToTry) {
+              try {
+                const response = await ai.models.generateContent({
+                  model,
+                  contents: {
+                    parts: [mediaPart, { text: prompt }],
+                  },
+                });
+                const transcript = (response.text ?? '').trim();
+                if (!transcript) {
+                  throw new Error('Model tidak menghasilkan teks transkrip dari media.');
+                }
+                res.json({
+                  transcript,
+                  sourceType: isVideo ? 'video' : 'audio',
+                  mimeType,
+                });
+                return;
+              } catch (err) {
+                lastErr = err;
+                if (!isRetryableGeminiModelError(err)) throw err;
+              }
+            }
+            if (!isTransientAiBusyError(lastErr)) break;
           }
           throw lastErr;
         } finally {
@@ -420,10 +443,14 @@ ATURAN FORMAT WAJIB:
         }
       } catch (err) {
         const formatted = formatGeminiErrorMessage(err, effectiveProvider, keySource);
-        res.status(formatted.isKeyError ? 400 : formatted.isQuotaError ? 429 : 502).json({
-          error: formatted.message,
-          keySource,
-        });
+        res
+          .status(
+            formatted.isKeyError ? 400 : formatted.isQuotaError ? 429 : formatted.isBusyError ? 503 : 502
+          )
+          .json({
+            error: formatted.message,
+            keySource,
+          });
       }
     }
   );
@@ -539,78 +566,85 @@ ATURAN FORMAT WAJIB:
         payload.includeRecentResearch !== false &&
         !responseSchema;
 
-      for (const model of GEMINI_MODELS) {
-        for (const attemptWithSearch of useSearchGrounding ? [true, false] : [false]) {
-          try {
-            const isGemini4 = model.startsWith('gemini-4');
-            const response = await ai.models.generateContent({
-              model,
-              contents,
-              config: {
-                systemInstruction,
-                maxOutputTokens: 16384,
-                ...(isGemini4
-                  ? {
-                      thinkingConfig: {
-                        thinkingLevel: needsMediumThinking
-                          ? ThinkingLevel.MEDIUM
-                          : ThinkingLevel.LOW,
-                      },
-                    }
-                  : {}),
-                ...(attemptWithSearch ? { tools: [{ googleSearch: {} }] } : {}),
-                ...(responseSchema
-                  ? {
-                      responseMimeType: 'application/json',
-                      responseSchema,
-                    }
-                  : {}),
-              },
-            });
+      const fallbackModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+      for (let round = 0; round < 3; round++) {
+        if (round > 0) {
+          await sleepMs(getAiBackoffDelayMs(round));
+        }
+        const modelsForRound = round === 0 ? GEMINI_MODELS : fallbackModels;
+        const allowSearchThisRound = round === 0 && useSearchGrounding;
 
-            if (resultField) {
-              const groundingSources = attemptWithSearch
-                ? extractGroundingSources(response)
-                : [];
-              res.json({
-                [resultField]: response.text ?? '',
-                ...(groundingSources.length > 0 ? { groundingSources } : {}),
-                ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
+        for (const model of modelsForRound) {
+          for (const attemptWithSearch of allowSearchThisRound ? [true, false] : [false]) {
+            try {
+              const isGemini4 = model.startsWith('gemini-4');
+              const effectiveThinkingLevel =
+                round === 0 && needsMediumThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
+              const response = await ai.models.generateContent({
+                model,
+                contents,
+                config: {
+                  systemInstruction,
+                  maxOutputTokens: 16384,
+                  ...(isGemini4
+                    ? {
+                        thinkingConfig: {
+                          thinkingLevel: effectiveThinkingLevel,
+                        },
+                      }
+                    : {}),
+                  ...(attemptWithSearch ? { tools: [{ googleSearch: {} }] } : {}),
+                  ...(responseSchema
+                    ? {
+                        responseMimeType: 'application/json',
+                        responseSchema,
+                      }
+                    : {}),
+                },
               });
+
+              if (resultField) {
+                const groundingSources = attemptWithSearch
+                  ? extractGroundingSources(response)
+                  : [];
+                res.json({
+                  [resultField]: response.text ?? '',
+                  ...(groundingSources.length > 0 ? { groundingSources } : {}),
+                  ...(litRefs.length > 0 ? { literatureReferences: litRefs } : {}),
+                });
+                return;
+              }
+              const parsed = safeParseAiJson(response.text, emptyJsonFallback ?? {});
+              res.json(parsed);
               return;
+            } catch (err) {
+              lastErr = err;
+              if (attemptWithSearch && isSearchGroundingError(err)) {
+                continue;
+              }
+              if (!isRetryableGeminiModelError(err)) {
+                throw err;
+              }
+              break;
             }
-            const parsed = safeParseAiJson(response.text, emptyJsonFallback ?? {});
-            res.json(parsed);
-            return;
-          } catch (err) {
-            lastErr = err;
-            const rawMsg = err instanceof Error ? err.message : String(err);
-            const isSearchUnsupportedOrQuota =
-              attemptWithSearch &&
-              /tool|search|grounding|unsupported|quota|resource_exhausted|429|400/i.test(rawMsg);
-            if (isSearchUnsupportedOrQuota) {
-              continue;
-            }
-            const canRetryNextModel =
-              err instanceof SyntaxError ||
-              /503|429|quota|resource_exhausted|rate_limit|unavailable|high demand|not found|404|model|unterminated/i.test(
-                rawMsg
-              );
-            if (!canRetryNextModel) {
-              throw err;
-            }
-            break;
           }
+        }
+        if (!isTransientAiBusyError(lastErr)) {
+          break;
         }
       }
 
       throw lastErr;
     } catch (err) {
       const formatted = formatGeminiErrorMessage(err, provider, keySource);
-      res.status(formatted.isKeyError ? 400 : formatted.isQuotaError ? 429 : 502).json({
-        error: formatted.message,
-        keySource,
-      });
+      res
+        .status(
+          formatted.isKeyError ? 400 : formatted.isQuotaError ? 429 : formatted.isBusyError ? 503 : 502
+        )
+        .json({
+          error: formatted.message,
+          keySource,
+        });
     }
   };
 

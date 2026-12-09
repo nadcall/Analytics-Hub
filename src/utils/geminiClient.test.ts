@@ -5,6 +5,10 @@ import {
   buildJsonSchemaInstructionHint,
   buildQualitativeGeminiRequest,
   formatGeminiErrorMessage,
+  getAiBackoffDelayMs,
+  isRetryableGeminiModelError,
+  isSearchGroundingError,
+  isTransientAiBusyError,
   safeParseAiJson,
   splitTranscriptIntoChunks,
 } from './geminiQualitativeSpec';
@@ -40,10 +44,13 @@ test('formatGeminiErrorMessage unwraps nested Gemini JSON error strings cleanly'
   );
   const formatted = formatGeminiErrorMessage(nested);
   assert.equal(formatted.isKeyError, false);
+  assert.equal(formatted.isBusyError, true);
   assert.ok(formatted.message.includes('503'));
+  assert.ok(formatted.message.includes('bukan kesalahan atau kuota API Key'));
 
   const keyErr = formatGeminiErrorMessage(new Error('API_KEY_INVALID: bad key'));
   assert.equal(keyErr.isKeyError, true);
+  assert.equal(keyErr.isBusyError, false);
 });
 
 test('invokeQualitativeGemini handles HTML <!doctype response gracefully instead of throwing JSON SyntaxError', async () => {
@@ -339,4 +346,20 @@ test('safeParseAiJson recovers from missing commas, trailing commas, unescaped i
   );
   assert.ok(fmt.message.includes('terpotong atau tidak lengkap'));
 });
+
+test('backoff delay, grounding 503 bypass, and transient busy detection handle 503 spikes cleanly', () => {
+  assert.equal(getAiBackoffDelayMs(0, 0.5), 0);
+  assert.ok(getAiBackoffDelayMs(1, 0) >= 900);
+  assert.ok(getAiBackoffDelayMs(2, 1) > getAiBackoffDelayMs(1, 1));
+
+  const err503 = new Error('503 UNAVAILABLE: This model is currently experiencing high demand.');
+  assert.equal(isTransientAiBusyError(err503), true);
+  assert.equal(isSearchGroundingError(err503), true);
+  assert.equal(isRetryableGeminiModelError(err503), true);
+
+  const authErr = new Error('401 API_KEY_INVALID');
+  assert.equal(isTransientAiBusyError(authErr), false);
+  assert.equal(isRetryableGeminiModelError(authErr), false);
+});
+
 

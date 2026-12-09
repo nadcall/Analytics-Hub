@@ -704,6 +704,7 @@ export const ReportWorkspace: React.FC<Props> = ({
   const handleSaveGeminiKey = (val: string) => {
     setUserGeminiKey(val);
     setStoredAiKey(aiProvider, val.trim());
+    setAiError(null);
   };
 
   const handleAddAspect = () => {
@@ -1085,6 +1086,10 @@ export const ReportWorkspace: React.FC<Props> = ({
                 ? `Tahap 3/5: Membaca & mengkode Dokumen ${dIdx + 1}/${workingQual.documents.length}${chunks.length > 1 ? ` (Bagian ${cIdx + 1}/${chunks.length})` : ''}: ${doc.title}...`
                 : `Stage 3/5: Reading & coding Document ${dIdx + 1}/${workingQual.documents.length}...`
             );
+
+            if (dIdx > 0 || cIdx > 0) {
+              await new Promise((r) => setTimeout(r, 350));
+            }
 
             const sugData = (await invokeQualitativeGemini(
               {

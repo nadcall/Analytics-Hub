@@ -750,7 +750,7 @@ export function formatGeminiErrorMessage(
   err: unknown,
   provider: AiProvider = 'gemini',
   keySource?: 'user' | 'server'
-): { isKeyError: boolean; isQuotaError: boolean; message: string } {
+): { isKeyError: boolean; isQuotaError: boolean; isBusyError: boolean; message: string } {
   const label = PROVIDER_DISPLAY_NAME[provider] || 'AI';
   let raw = err instanceof Error ? err.message : String(err || `Gagal menghubungi ${label} API.`);
   let extractedCode: number | undefined;
@@ -788,7 +788,7 @@ export function formatGeminiErrorMessage(
   const isServerBusy =
     extractedCode === 503 ||
     extractedCode === 529 ||
-    /503|529|unavailable|high demand|overloaded/i.test(combined);
+    /503|529|unavailable|high demand|overloaded|service unavailable/i.test(combined);
   const isRateLimited =
     extractedCode === 429 ||
     /exceeded your current quota|current quota|quota|resource_exhausted|rate_limit|insufficient_quota|429/i.test(
@@ -799,6 +799,7 @@ export function formatGeminiErrorMessage(
     return {
       isKeyError: true,
       isQuotaError: false,
+      isBusyError: false,
       message:
         keySource === 'server'
           ? `Kunci API ${label} server tidak tersedia/tidak valid. Buka tombol API (${label}) lalu masukkan API Key pribadi Anda.`
@@ -815,6 +816,7 @@ export function formatGeminiErrorMessage(
     return {
       isKeyError: false,
       isQuotaError: true,
+      isBusyError: false,
       message:
         keySource === 'server'
           ? `Kuota API ${label} bawaan server sedang habis (429), sedangkan API Key pribadi Anda di sesi tab ini belum terisi. Klik tombol "API: ${label}" lalu tempel API Key dari akun Anda (atau pilih OpenAI / Claude).`
@@ -825,7 +827,11 @@ export function formatGeminiErrorMessage(
     return {
       isKeyError: false,
       isQuotaError: false,
-      message: `Server ${label} sedang sibuk sementara (503). Silakan coba ulang beberapa saat lagi.`,
+      isBusyError: true,
+      message:
+        provider === 'gemini'
+          ? 'Server model Google Gemini sedang mengalami antrean beban tinggi (503) setelah beberapa kali percobaan ulang otomatis. Error 503 berasal dari kapasitas server model Google (bukan kesalahan atau kuota API Key Anda, sehingga ganti Gemini API key tetap mengenai antrean yang sama). Tunggu 10–30 detik lalu coba lagi, atau beralih sementara ke OpenAI / Claude di panel API.'
+          : `Server ${label} sedang sibuk sementara (503/529) setelah percobaan ulang otomatis. Error ini berasal dari kapasitas server penyedia (bukan API Key Anda). Tunggu sebentar lalu coba lagi, atau ganti provider sementara di panel API.`,
     };
   }
   const isJsonParseErr =
@@ -837,10 +843,49 @@ export function formatGeminiErrorMessage(
     return {
       isKeyError: false,
       isQuotaError: false,
+      isBusyError: false,
       message: `Respons JSON dari ${label} terpotong atau tidak lengkap karena teks terlalu panjang. Silakan coba jalankan ulang proses ini (atau ganti model/provider di panel API).`,
     };
   }
-  return { isKeyError: false, isQuotaError: false, message: raw };
+  return { isKeyError: false, isQuotaError: false, isBusyError: false, message: raw };
+}
+
+export function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function getAiBackoffDelayMs(round: number, jitterSeed = Math.random()): number {
+  if (round <= 0) return 0;
+  const clampedSeed = Math.max(0, Math.min(1, jitterSeed));
+  if (round === 1) return 900 + Math.round(clampedSeed * 350);
+  if (round === 2) return 2100 + Math.round(clampedSeed * 500);
+  return 3400 + Math.round(clampedSeed * 600);
+}
+
+export function isTransientAiBusyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /503|529|502|504|500|unavailable|high demand|overloaded|internal error|deadline|timed? ?out|econnreset/i.test(
+    msg
+  );
+}
+
+export function isSearchGroundingError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /tool|search|grounding|unsupported|quota|resource_exhausted|429|400|503|529|unavailable|high demand|overloaded/i.test(
+    msg
+  );
+}
+
+export function isRetryableGeminiModelError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return true;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    isTransientAiBusyError(err) ||
+    /429|quota|resource_exhausted|rate_limit|not found|404|model|unterminated|Expected ',' or ']'/i.test(
+      msg
+    )
+  );
 }
 
 function normalizeAndRepairJson(raw: string): string {
