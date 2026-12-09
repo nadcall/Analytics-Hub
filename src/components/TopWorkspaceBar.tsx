@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { InterfaceStyle, Language, WorkspaceModule } from '../types/project';
 import { t } from '../i18n/translations';
+import { DeveloperSupportLink } from './Common/DeveloperSupportLink';
 
 interface Props {
   lang: Language;
@@ -279,6 +280,12 @@ export const TopWorkspaceBar: React.FC<Props> = ({
                     <Archive className="w-3.5 h-3.5 text-slate-500" />
                     <span>{t(lang, 'exportZip')}</span>
                   </button>
+                  <div className="my-1 border-t border-stone-200 dark:border-slate-800" />
+                  <DeveloperSupportLink
+                    lang={lang}
+                    variant="menu"
+                    onAfterClick={() => setMoreOpen(false)}
+                  />
                 </motion.div>
               </>
             )}

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Language, ThemeMode, UserProfile } from '../types/project';
 import { signInLocalGuest } from '../db/localDb';
+import { DeveloperSupportLink } from './Common/DeveloperSupportLink';
 
 interface Props {
   lang: Language;
@@ -170,6 +171,7 @@ export const WelcomeScreen: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <DeveloperSupportLink lang={lang} variant="welcome" />
           <button
             type="button"
             onClick={onToggleLang}

@@ -19,6 +19,7 @@ import {
 import { Language, ProjectType, ThemeMode, UserProfile, WorkspaceModule } from '../types/project';
 import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
+import { DeveloperSupportLink } from './Common/DeveloperSupportLink';
 
 interface Props {
   lang: Language;
@@ -232,6 +233,13 @@ export const Sidebar: React.FC<Props> = ({
             </span>
           )}
         </button>
+
+        <DeveloperSupportLink
+          lang={lang}
+          variant="sidebar"
+          collapsed={collapsed}
+          onAfterClick={onCloseMobile}
+        />
 
         <button
           type="button"

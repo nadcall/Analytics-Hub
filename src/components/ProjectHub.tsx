@@ -28,6 +28,7 @@ import {
 } from '../types/project';
 import { t } from '../i18n/translations';
 import { PWAInstallButton } from './PWAInstallButton';
+import { DeveloperSupportLink } from './Common/DeveloperSupportLink';
 
 interface Props {
   lang: Language;
@@ -146,6 +147,8 @@ export const ProjectHub: React.FC<Props> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton lang={lang} compact />
+
+          <DeveloperSupportLink lang={lang} variant="topbar" />
 
           <motion.button
             type="button"
@@ -573,9 +576,10 @@ export const ProjectHub: React.FC<Props> = ({
       </main>
 
       {/* Quiet Editorial Footer */}
-      <footer className="h-10 shrink-0 px-5 sm:px-10 border-t border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+      <footer className="h-10 shrink-0 px-5 sm:px-10 border-t border-stone-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
         <span>AnalyticsHub · nothing. by nad</span>
-        <span>{t(lang, 'localBadge')} · .nad</span>
+        <DeveloperSupportLink lang={lang} variant="footer" />
+        <span className="hidden sm:inline">{t(lang, 'localBadge')} · .nad</span>
       </footer>
 
       {/* New Project Modal */}
